@@ -1,0 +1,38 @@
+[
+    {
+        "merged": "com.airplaymonitor.app-merged_res-42:/layout_activity_display.xml.flat",
+        "source": "com.airplaymonitor.app-main-44:/layout/activity_display.xml"
+    },
+    {
+        "merged": "com.airplaymonitor.app-merged_res-42:/mipmap-hdpi_ic_launcher_round.png.flat",
+        "source": "com.airplaymonitor.app-main-44:/mipmap-hdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "com.airplaymonitor.app-merged_res-42:/drawable_controls_background.xml.flat",
+        "source": "com.airplaymonitor.app-main-44:/drawable/controls_background.xml"
+    },
+    {
+        "merged": "com.airplaymonitor.app-merged_res-42:/drawable_ic_airplay_notification.xml.flat",
+        "source": "com.airplaymonitor.app-main-44:/drawable/ic_airplay_notification.xml"
+    },
+    {
+        "merged": "com.airplaymonitor.app-merged_res-42:/drawable_rounded_background.xml.flat",
+        "source": "com.airplaymonitor.app-main-44:/drawable/rounded_background.xml"
+    },
+    {
+        "merged": "com.airplaymonitor.app-merged_res-42:/layout_activity_main.xml.flat",
+        "source": "com.airplaymonitor.app-main-44:/layout/activity_main.xml"
+    },
+    {
+        "merged": "com.airplaymonitor.app-merged_res-42:/xml_data_extraction_rules.xml.flat",
+        "source": "com.airplaymonitor.app-main-44:/xml/data_extraction_rules.xml"
+    },
+    {
+        "merged": "com.airplaymonitor.app-merged_res-42:/mipmap-hdpi_ic_launcher.png.flat",
+        "source": "com.airplaymonitor.app-main-44:/mipmap-hdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.airplaymonitor.app-merged_res-42:/xml_backup_rules.xml.flat",
+        "source": "com.airplaymonitor.app-main-44:/xml/backup_rules.xml"
+    }
+]

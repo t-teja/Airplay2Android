@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">AirPlay Monitor</string>
+    <string name="instructions">1. Start the AirPlay service\n2. On your Mac, go to System Preferences > Displays\n3. Select "AirPlay Monitor" from the AirPlay dropdown\n4. Choose "Extend Desktop" or "Mirror Display"</string>
+    <string name="notification_channel_name">AirPlay Service</string>
+    <string name="notification_channel_description">AirPlay receiver service notifications</string>
+    <string name="service_running_title">AirPlay Monitor Active</string>
+    <string name="service_running_text">Ready to receive AirPlay connections</string>
+</resources>
