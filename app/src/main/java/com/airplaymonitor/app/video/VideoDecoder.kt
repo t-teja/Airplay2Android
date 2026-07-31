@@ -7,9 +7,6 @@ import timber.log.Timber
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Hardware H.264 decoder that accepts Annex-B access units (start-code delimited).
- */
 class VideoDecoder {
 
     private var mediaCodec: MediaCodec? = null
@@ -28,9 +25,6 @@ class VideoDecoder {
         Timber.i("VideoDecoder ready for surface ${this.width}x${this.height}")
     }
 
-    /**
-     * Feed a config (SPS/PPS) or VCL frame. Config frames reconfigure the codec.
-     */
     fun decodeFrame(frameData: ByteArray, isConfig: Boolean = false, ptsUs: Long = 0L) {
         if (frameData.isEmpty()) return
         try {
@@ -41,7 +35,6 @@ class VideoDecoder {
             queueSample(frameData, ptsUs)
         } catch (e: Exception) {
             Timber.e(e, "decodeFrame error")
-            // Attempt recovery
             releaseCodec()
             configured = false
         }

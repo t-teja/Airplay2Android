@@ -14,9 +14,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
-/**
- * Fullscreen activity that renders the AirPlay mirror H.264 stream.
- */
 class DisplayActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityDisplayBinding

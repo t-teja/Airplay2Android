@@ -1,5 +1,6 @@
 package com.airplaymonitor.app.protocol
 
+import com.airplaymonitor.app.video.VideoFrameBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,10 +18,6 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Unified AirPlay HTTP/RTSP server on port 7000.
- * Handles discovery info, pairing, FairPlay, SETUP/RECORD and starts the mirror stream.
- */
 class AirPlayServer(
     private val port: Int = DEFAULT_PORT,
     private val deviceName: String = "AirPlay Monitor",
@@ -32,7 +29,6 @@ class AirPlayServer(
         private const val SERVER_NAME = "AirTunes/220.68"
         private const val MODEL = "AppleTV3,2"
         private const val SRCVERS = "220.68"
-        // Features matching working open-source receivers (screen mirror capable)
         private const val FEATURES: Long = 0x5A7FFFF7L
         private const val FEATURES_HI: Long = 0x1EL
     }
@@ -63,7 +59,6 @@ class AirPlayServer(
     fun start() {
         if (running.get()) return
 
-        // Ensure native FairPlay is loadable early
         FairPlayNative.isAvailable()
 
         serverSocket = ServerSocket().apply {
@@ -73,7 +68,6 @@ class AirPlayServer(
         running.set(true)
         Timber.i("AirPlay server listening on port $port")
 
-        // Pre-start mirror listener so SETUP can return a port quickly
         mirrorServer = MirrorStreamServer(decryptor).also { it.start() }
 
         serverJob = scope.launch {
@@ -247,7 +241,6 @@ class AirPlayServer(
     }
 
     private fun sendServerInfo(output: OutputStream, isRtsp: Boolean, cseq: String) {
-        // Prefer binary plist for modern clients; also keep XML for older probes
         val pkBytes = hexToBytes("b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7")
         val root = BinaryPlist.dictOf(
             "deviceID" to BinaryPlist.Value.Str(deviceId),
@@ -299,7 +292,6 @@ class AirPlayServer(
         val response = pairing.handlePairVerify(request.body) ?: ByteArray(0)
         sendBytes(output, isRtsp, 200, "OK", cseq, "application/octet-stream", response)
 
-        // After pair-verify, ECDH secret is available for mirror AES key derivation
         if (pairing.isFinished()) {
             decryptor.setEcdhSecret(pairing.getEcdhSecret())
         }
@@ -308,7 +300,6 @@ class AirPlayServer(
     private fun handleSetup(request: Request, output: OutputStream, isRtsp: Boolean, cseq: String) {
         val contentType = request.headers["content-type"] ?: ""
         if (!contentType.contains("plist") && request.body.isEmpty()) {
-            // Older transport-header SETUP
             val session = UUID.randomUUID().toString().take(8)
             val headers = mutableListOf(
                 "Session: $session",
@@ -333,12 +324,10 @@ class AirPlayServer(
             } else {
                 Timber.e("Failed to decrypt ekey — video may not decode")
             }
-            // Ensure ECDH secret is present (from pair-verify)
             decryptor.setEcdhSecret(pairing.getEcdhSecret())
         }
 
         val resMap = LinkedHashMap<String, BinaryPlist.Value>()
-        // eventPort / timingPort for first SETUP
         if (eventPort == 0) {
             eventPort = findFreePort()
             timingPort = findFreePort()
@@ -356,7 +345,6 @@ class AirPlayServer(
                 Timber.i("SETUP stream type=$type")
                 when (type) {
                     110L -> {
-                        // Video mirror
                         val streamId = BinaryPlist.asLong(sdict["streamConnectionID"]) ?: 0L
                         decryptor.initForStream(streamId)
                         val dataPort = mirrorServer?.getPort() ?: mirrorServer?.start() ?: 0
@@ -370,7 +358,6 @@ class AirPlayServer(
                         onStreamingStarted?.invoke()
                     }
                     96L -> {
-                        // Audio — acknowledge with dummy ports (audio not fully implemented)
                         val aport = findFreePort()
                         val cport = findFreePort()
                         resStreams.add(
@@ -410,7 +397,7 @@ class AirPlayServer(
 
     private fun handleTeardown(output: OutputStream, isRtsp: Boolean, cseq: String) {
         sendOk(output, isRtsp, cseq)
-        VideoFrameBusSafe.stop()
+        VideoFrameBus.stop()
     }
 
     private fun handleStreamXml(output: OutputStream) {
@@ -508,12 +495,3 @@ class AirPlayServer(
     }
 }
 
-/** Avoid circular import noise in teardown. */
-private object VideoFrameBusSafe {
-    fun stop() {
-        try {
-            com.airplaymonitor.app.video.VideoFrameBus.stop()
-        } catch (_: Exception) {
-        }
-    }
-}

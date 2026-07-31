@@ -11,7 +11,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="31" />
 
@@ -51,28 +52,13 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="AirPlay screen mirroring receiver keeps network sockets and decoding active while the tablet acts as a Mac secondary display." />
+                android:value="AirPlay screen mirroring receiver." />
         </service>
 
         <service
             android:name=".service.NetworkDiscoveryService"
             android:enabled="true"
             android:exported="false" />
-
-        <service
-            android:name=".service.SimpleNetworkDiscoveryService"
-            android:enabled="true"
-            android:exported="false" />
-
-        <service
-            android:name=".service.ExtendedDisplayService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="extended_display" />
-        </service>
     </application>
 
 </manifest>

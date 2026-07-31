@@ -8,15 +8,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
 
-/**
- * In-process bus delivering decoded-ready H.264 access units from the AirPlay
- * mirror stream to the UI / decoder.
- */
 object VideoFrameBus {
 
     data class Frame(
         val data: ByteArray,
-        val isConfig: Boolean, // SPS/PPS
+        val isConfig: Boolean,
         val width: Int = 0,
         val height: Int = 0,
         val ptsUs: Long = 0L
@@ -25,16 +21,13 @@ object VideoFrameBus {
         override fun hashCode() = data.contentHashCode()
     }
 
-    private val _frames = MutableSharedFlow<Frame>(
-        extraBufferCapacity = 64,
-        replay = 0
-    )
+    private val _frames = MutableSharedFlow<Frame>(extraBufferCapacity = 64, replay = 0)
     val frames: SharedFlow<Frame> = _frames.asSharedFlow()
 
     private val _streaming = MutableStateFlow(false)
     val streaming: StateFlow<Boolean> = _streaming.asStateFlow()
 
-    private val _resolution = MutableStateFlow(Pair(1920, 1080))
+    private val _resolution = MutableStateFlow(1920 to 1080)
     val resolution: StateFlow<Pair<Int, Int>> = _resolution.asStateFlow()
 
     fun publish(frame: Frame) {
@@ -45,9 +38,8 @@ object VideoFrameBus {
             _streaming.value = true
             Timber.i("Video streaming active ${frame.width}x${frame.height}")
         }
-        val emitted = _frames.tryEmit(frame)
-        if (!emitted) {
-            Timber.w("Video frame dropped (buffer full) size=${frame.data.size}")
+        if (!_frames.tryEmit(frame)) {
+            Timber.w("Video frame dropped size=${frame.data.size}")
         }
     }
 

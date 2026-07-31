@@ -5,10 +5,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 
-/**
- * Minimal binary property list (bplist00) reader/writer for AirPlay SETUP/info.
- * Supports dict, array, string, data, integer, real, boolean, uid.
- */
 object BinaryPlist {
 
     sealed class Value {
@@ -33,7 +29,6 @@ object BinaryPlist {
         val trailer = data.copyOfRange(data.size - 32, data.size)
         val offsetSize = trailer[6].toInt() and 0xFF
         val objectRefSize = trailer[7].toInt() and 0xFF
-        val numObjects = readLong(trailer, 8, 8)
         val topObject = readLong(trailer, 16, 8)
         val offsetTableOffset = readLong(trailer, 24, 8)
 
@@ -64,11 +59,11 @@ object BinaryPlist {
                     0x9 -> Value.Bool(true)
                     else -> Value.Null
                 }
-                0x1 -> { // integer
+                0x1 -> {
                     val size = 1 shl info
                     Value.Integer(readLong(data, offset + 1, size))
                 }
-                0x2 -> { // real
+                0x2 -> {
                     val size = 1 shl info
                     when (size) {
                         4 -> Value.Real(
@@ -80,20 +75,20 @@ object BinaryPlist {
                         else -> Value.Real(0.0)
                     }
                 }
-                0x4 -> { // data
+                0x4 -> {
                     val (len, pos) = readLength(info, offset + 1)
                     Value.Data(data.copyOfRange(pos, pos + len))
                 }
-                0x5 -> { // ASCII string
+                0x5 -> {
                     val (len, pos) = readLength(info, offset + 1)
                     Value.Str(String(data, pos, len, StandardCharsets.US_ASCII))
                 }
-                0x6 -> { // UTF-16 string
+                0x6 -> {
                     val (len, pos) = readLength(info, offset + 1)
                     val bytes = data.copyOfRange(pos, pos + len * 2)
                     Value.Str(String(bytes, StandardCharsets.UTF_16BE))
                 }
-                0xA -> { // array
+                0xA -> {
                     val (len, pos) = readLength(info, offset + 1)
                     val items = (0 until len).map { i ->
                         val ref = readLong(data, pos + i * objectRefSize, objectRefSize)
@@ -101,7 +96,7 @@ object BinaryPlist {
                     }
                     Value.Arr(items)
                 }
-                0xD -> { // dict
+                0xD -> {
                     val (len, pos) = readLength(info, offset + 1)
                     val keyRefs = (0 until len).map { i ->
                         readLong(data, pos + i * objectRefSize, objectRefSize)
@@ -130,38 +125,7 @@ object BinaryPlist {
     }
 
     fun write(value: Value): ByteArray {
-        val objects = ArrayList<Value>()
-        val indexMap = HashMap<Value, Int>()
-
-        fun intern(v: Value): Int {
-            // For dicts/arrays always unique; for simple values dedupe by content is optional
-            val idx = objects.size
-            objects.add(v)
-            indexMap[v] = idx
-            return idx
-        }
-
-        fun collect(v: Value): Int {
-            return when (v) {
-                is Value.Dict -> {
-                    val keys = v.map.keys.map { collect(Value.Str(it)) }
-                    val vals = v.map.values.map { collect(it) }
-                    intern(Value.Dict(v.map.keys.zip(v.map.values).toMap()))
-                    // re-store with order preserved via separate lists in encode
-                    // We'll encode from original structure; collect returns last index
-                    objects.size - 1
-                }
-                is Value.Arr -> {
-                    v.items.forEach { collect(it) }
-                    intern(v)
-                }
-                else -> intern(v)
-            }
-        }
-
-        // Simpler: flatten into ordered object table with recursive builder
         val table = ArrayList<ByteArray>()
-        val refOf = HashMap<Int, Int>() // identity via sequential ids
 
         fun addObject(bytes: ByteArray): Int {
             val idx = table.size
@@ -211,7 +175,6 @@ object BinaryPlist {
                 }
                 is Value.Arr -> {
                     val refs = v.items.map { encode(it) }
-                    val refSize = 1
                     val header = encodeCountHeader(0xA0, refs.size)
                     val body = ByteArrayOutputStream()
                     body.write(header)
@@ -248,7 +211,6 @@ object BinaryPlist {
             out.write(off and 0xFF)
         }
 
-        // trailer 32 bytes
         val trailer = ByteArray(32)
         trailer[6] = offsetSize.toByte()
         trailer[7] = objectRefSize.toByte()
@@ -263,7 +225,6 @@ object BinaryPlist {
         return if (count < 15) {
             byteArrayOf((base or count).toByte())
         } else {
-            // 0x0F then int marker + length
             when {
                 count <= 0xFF -> byteArrayOf((base or 0x0F).toByte(), 0x10, count.toByte())
                 count <= 0xFFFF -> byteArrayOf(
@@ -295,7 +256,6 @@ object BinaryPlist {
         }
     }
 
-    // Helpers for AirPlay
     fun dictOf(vararg pairs: Pair<String, Value>): Value.Dict =
         Value.Dict(linkedMapOf(*pairs))
 

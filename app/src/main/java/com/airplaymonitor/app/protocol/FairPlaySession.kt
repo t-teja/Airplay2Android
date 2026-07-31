@@ -2,11 +2,6 @@ package com.airplaymonitor.app.protocol
 
 import timber.log.Timber
 
-/**
- * FairPlay session handling for AirPlay screen mirroring.
- * Setup/handshake use static reply tables from open-source implementations;
- * key decryption uses the PlayFair native library.
- */
 class FairPlaySession {
 
     private var keyMessage: ByteArray? = null
@@ -24,8 +19,7 @@ class FairPlaySession {
         )
     }
 
-    /** Handle first fp-setup (16-byte request) -> 142-byte response. */
-    fun setup(request: ByteArray): ByteArray? {
+        fun setup(request: ByteArray): ByteArray? {
         if (request.size < 16) {
             Timber.e("fp-setup request too short: ${request.size}")
             return null
@@ -44,8 +38,7 @@ class FairPlaySession {
         return replyMessages[mode].copyOf()
     }
 
-    /** Handle second fp-setup (164-byte request) -> 32-byte response. */
-    fun handshake(request: ByteArray): ByteArray? {
+        fun handshake(request: ByteArray): ByteArray? {
         if (request.size < 164) {
             Timber.e("fp-setup handshake too short: ${request.size}")
             return null
@@ -62,8 +55,7 @@ class FairPlaySession {
         return response
     }
 
-    /** Decrypt 72-byte ekey from SETUP into 16-byte AES key. */
-    fun decryptEkey(ekey: ByteArray): ByteArray? {
+        fun decryptEkey(ekey: ByteArray): ByteArray? {
         val msg = keyMessage
         if (msg == null) {
             Timber.e("No FairPlay key message; handshake not completed")

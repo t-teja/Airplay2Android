@@ -23,9 +23,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
-/**
- * Foreground service that hosts the AirPlay receiver and mDNS advertisement.
- */
 class AirPlayReceiverService : Service() {
 
     private var airPlayServer: AirPlayServer? = null
@@ -99,7 +96,6 @@ class AirPlayReceiverService : Service() {
                 isStreaming = true
                 updateNotification("Receiving screen — open display")
                 broadcastStatus("Streaming")
-                // Launch fullscreen display activity
                 val displayIntent = Intent(this@AirPlayReceiverService, DisplayActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
@@ -108,7 +104,6 @@ class AirPlayReceiverService : Service() {
             start()
         }
 
-        // Start mDNS advertisement
         startService(Intent(this, NetworkDiscoveryService::class.java))
 
         updateNotification("Discoverable as “AirPlay Monitor” on port 7000")
@@ -183,7 +178,7 @@ class AirPlayReceiverService : Service() {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AirPlayMonitor:Receiver").apply {
             setReferenceCounted(false)
-            acquire(6 * 60 * 60 * 1000L) // 6 hours max
+            acquire(6 * 60 * 60 * 1000L)
         }
     }
 

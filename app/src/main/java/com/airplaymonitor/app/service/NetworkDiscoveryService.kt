@@ -16,9 +16,6 @@ import java.net.NetworkInterface
 import javax.jmdns.JmDNS
 import javax.jmdns.ServiceInfo
 
-/**
- * Advertises _airplay._tcp and _raop._tcp via JmDNS so macOS can discover this receiver.
- */
 class NetworkDiscoveryService : Service() {
 
     private var jmdns: JmDNS? = null
@@ -100,7 +97,6 @@ class NetworkDiscoveryService : Service() {
             jmdns?.registerService(airplayInfo)
             Timber.i("Registered $AIRPLAY_TYPE $SERVICE_NAME:$PORT")
 
-            // RAOP (AirTunes) service — required by many clients for legacy mirror path
             val raopName = "$DEVICE_ID@$SERVICE_NAME"
             val raopTxt = mapOf(
                 "txtvers" to "1",

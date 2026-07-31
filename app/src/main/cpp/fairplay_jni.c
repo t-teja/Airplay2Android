@@ -4,18 +4,14 @@
 #include "playfair/playfair.h"
 
 #define LOG_TAG "FairPlayNative"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-/**
- * Decrypts the 72-byte FairPlay ekey into a 16-byte AES key.
- * message3 is the 164-byte fp-setup handshake request retained from the client.
- */
 JNIEXPORT jbyteArray JNICALL
 Java_com_airplaymonitor_app_protocol_FairPlayNative_decrypt(
         JNIEnv *env, jclass clazz,
         jbyteArray message3Arr,
         jbyteArray ekeyArr) {
+    (void) clazz;
     if (message3Arr == NULL || ekeyArr == NULL) {
         return NULL;
     }
@@ -46,6 +42,5 @@ Java_com_airplaymonitor_app_protocol_FairPlayNative_decrypt(
     if (result) {
         (*env)->SetByteArrayRegion(env, result, 0, 16, (jbyte *) keyOut);
     }
-    LOGI("FairPlay decrypt completed");
     return result;
 }

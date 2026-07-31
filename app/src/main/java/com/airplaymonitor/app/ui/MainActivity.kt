@@ -91,7 +91,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnStartService.setOnClickListener { startAirPlayService() }
         binding.btnStopService.setOnClickListener { stopAirPlayService() }
         binding.btnSettings.setOnClickListener {
-            // Open display activity to preview surface
             startActivity(Intent(this, DisplayActivity::class.java))
         }
         binding.btnSettings.text = "Open Display"

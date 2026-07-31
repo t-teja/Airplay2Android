@@ -17,10 +17,6 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-/**
- * AirPlay pair-setup / pair-verify (legacy HomeKit-style ECDH + Ed25519).
- * Port of RPiPlay/shairplay pairing logic using BouncyCastle.
- */
 class PairingSession {
 
     companion object {
@@ -29,7 +25,6 @@ class PairingSession {
         private val SALT_KEY = "Pair-Verify-AES-Key".toByteArray()
         private val SALT_IV = "Pair-Verify-AES-IV".toByteArray()
 
-        // Long-lived Ed25519 identity for this device
         private val identity: EdIdentity by lazy { EdIdentity.generate() }
     }
 
@@ -48,21 +43,12 @@ class PairingSession {
         status = Status.SETUP
     }
 
-    /**
-     * pair-setup: client sends nothing meaningful for legacy; we return our Ed25519 public key (32 bytes).
-     */
     fun handlePairSetup(request: ByteArray): ByteArray {
         Timber.i("pair-setup request ${request.size} bytes")
         markSetupComplete()
         return getPublicKey()
     }
 
-    /**
-     * pair-verify step 1: client sends 68 bytes = 4 header + 32 ecdh + 32 ed
-     * We respond with 32 ecdh_pub + 64 encrypted signature
-     *
-     * pair-verify step 2: client sends 68 bytes signature payload
-     */
     fun handlePairVerify(request: ByteArray): ByteArray? {
         if (request.size < 4) {
             Timber.e("pair-verify too short")
@@ -80,7 +66,6 @@ class PairingSession {
     }
 
     private fun handlePairVerifyM1(request: ByteArray): ByteArray? {
-        // Format used by AirPlay: first byte is flag 0x01, then 32-byte Curve25519, then 32-byte Ed25519
         val data = if (request.size >= 68) request else request
         val offset = if (data.size >= 68 && (data[0].toInt() and 0xFF) <= 0x02) 4 else {
             if (data.size >= 64) 0 else {
@@ -109,13 +94,11 @@ class PairingSession {
 
         status = Status.HANDSHAKE
 
-        // Sign our_ecdh || their_ecdh
         val sigMsg = ByteArray(64)
         System.arraycopy(ecdhOursPub!!, 0, sigMsg, 0, 32)
         System.arraycopy(ecdhTheirsPub!!, 0, sigMsg, 32, 32)
         val signature = identity.sign(sigMsg)
 
-        // Encrypt signature with AES-CTR derived keys
         val key = deriveKey(SALT_KEY)
         val iv = deriveKey(SALT_IV)
         val encSig = aesCtr(key, iv, signature)
@@ -138,10 +121,9 @@ class PairingSession {
 
         val key = deriveKey(SALT_KEY)
         val iv = deriveKey(SALT_IV)
-        // One dummy CTR pass first (matches RPiPlay), then decrypt with continued counter
         val cipher = Cipher.getInstance("AES/CTR/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-        cipher.update(ByteArray(64)) // advance keystream by first 64 bytes
+        cipher.update(ByteArray(64))
         val signature = cipher.doFinal(encSig)
 
         val sigMsg = ByteArray(64)
@@ -150,7 +132,6 @@ class PairingSession {
 
         if (!verifyEd25519(edTheirsPub!!, sigMsg, signature)) {
             Timber.e("pair-verify signature check failed")
-            // Still mark finished for compatibility with some senders
         }
 
         status = Status.FINISHED

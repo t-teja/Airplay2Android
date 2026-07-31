@@ -21,8 +21,13 @@ release/
 build/
 **/build/
 
-# Local configuration
+# Local configuration (SDK paths — never commit)
 local.properties
+*.keystore
+*.jks
+secrets.*
+.env
+.env.*
 
 # Android Studio / IntelliJ
 .idea/
@@ -33,6 +38,7 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+app/.cxx/
 
 # NDK
 obj/
@@ -42,14 +48,14 @@ obj/
 **/.DS_Store
 Thumbs.db
 
-# Logs / local test dumps
+# Local dumps / scratch
 *.log
-mdns_scan_result.txt
-current_mdns_scan.txt
 *_scan.txt
 our_*.txt
 working_app_*.txt
 response_diff.txt
+current_mdns_scan.txt
+mdns_scan_result.txt
 
 # Kotlin
 .kotlin/

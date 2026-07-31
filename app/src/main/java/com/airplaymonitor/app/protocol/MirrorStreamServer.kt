@@ -15,10 +15,6 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * TCP server that accepts the AirPlay mirror video connection and parses
- * 128-byte framed H.264 payloads (payload type 0 = VCL, type 1 = SPS/PPS).
- */
 class MirrorStreamServer(
     private val decryptor: MirrorAesDecryptor
 ) {
@@ -77,11 +73,9 @@ class MirrorStreamServer(
             val header = ByteArray(128)
 
             while (running.get() && !socket.isClosed) {
-                // Read 128-byte header
                 input.readFully(header)
                 val payloadSize = readIntLE(header, 0)
                 val payloadType = readShortLE(header, 4).toInt() and 0xFF
-                // val payloadOption = readShortLE(header, 6)
 
                 if (payloadSize <= 0 || payloadSize > 8 * 1024 * 1024) {
                     Timber.e("Invalid payload size: $payloadSize")
@@ -111,7 +105,6 @@ class MirrorStreamServer(
         val pts = readLongLE(header, 8)
         val decrypted = if (decryptor.isReady()) decryptor.decrypt(payload) else payload
 
-        // Convert length-prefixed NALs to Annex-B start codes
         val annexB = lengthPrefixedToAnnexB(decrypted)
         VideoFrameBus.publish(
             VideoFrameBus.Frame(
@@ -125,7 +118,6 @@ class MirrorStreamServer(
     }
 
     private fun handleCodecPayload(header: ByteArray, payload: ByteArray) {
-        // Dimensions from header floats (big-endian IEEE754 at fixed offsets)
         try {
             val widthSource = readFloatLE(header, 40)
             val heightSource = readFloatLE(header, 44)
@@ -143,7 +135,6 @@ class MirrorStreamServer(
             Timber.w(e, "Failed to parse dimensions from codec payload")
         }
 
-        // SPS/PPS are unencrypted AVCDecoderConfigurationRecord-like structure
         if (payload.size < 11) return
         val spsSize = ((payload[6].toInt() and 0xFF) shl 8) or (payload[7].toInt() and 0xFF)
         if (spsSize <= 0 || 8 + spsSize >= payload.size) return
