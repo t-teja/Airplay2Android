@@ -1,17 +1,21 @@
 package com.airplaymonitor.app.ui
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
-import com.airplaymonitor.app.R
 import com.airplaymonitor.app.databinding.ActivityMainBinding
 import com.airplaymonitor.app.service.AirPlayReceiverService
 import com.airplaymonitor.app.service.NetworkDiscoveryService
@@ -19,131 +23,160 @@ import com.airplaymonitor.app.viewmodel.MainViewModel
 import timber.log.Timber
 
 class MainActivity : AppCompatActivity() {
-    
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var viewModel: MainViewModel
-    
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        val allGranted = permissions.values.all { it }
-        if (allGranted) {
-            initializeServices()
+    ) { results ->
+        if (results.values.all { it }) {
+            maybeStartService()
         } else {
-            Timber.w("Some permissions were denied")
+            Toast.makeText(this, "Permissions needed for AirPlay discovery", Toast.LENGTH_LONG).show()
         }
     }
-    
-    private val overlayPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (Settings.canDrawOverlays(this)) {
-            Timber.d("Overlay permission granted")
-        } else {
-            Timber.w("Overlay permission denied")
+
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != AirPlayReceiverService.ACTION_STATUS) return
+            val running = intent.getBooleanExtra(AirPlayReceiverService.EXTRA_RUNNING, false)
+            val message = intent.getStringExtra(AirPlayReceiverService.EXTRA_MESSAGE) ?: ""
+            viewModel.setServiceRunning(running)
+            val ip = getDeviceIpAddress()
+            viewModel.updateConnectionInfo(
+                buildString {
+                    appendLine(message)
+                    appendLine("Device IP: $ip")
+                    appendLine("AirPlay port: 7000")
+                    appendLine()
+                    appendLine("On your Mac: Control Center → Screen Mirroring")
+                    appendLine("→ select “AirPlay Monitor”")
+                    appendLine("Choose Mirror or Use As Separate Display")
+                }
+            )
         }
     }
-    
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        
+
         viewModel = ViewModelProvider(this)[MainViewModel::class.java]
-        
         setupUI()
-        checkPermissions()
         observeViewModel()
+        requestNeededPermissions()
     }
-    
-    private fun setupUI() {
-        binding.apply {
-            btnStartService.setOnClickListener {
-                startAirPlayService()
-            }
-            
-            btnStopService.setOnClickListener {
-                stopAirPlayService()
-            }
-            
-            btnSettings.setOnClickListener {
-                // TODO: Open settings activity
-            }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(AirPlayReceiverService.ACTION_STATUS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(statusReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(statusReceiver, filter)
         }
     }
-    
+
+    override fun onStop() {
+        super.onStop()
+        try {
+            unregisterReceiver(statusReceiver)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun setupUI() {
+        binding.btnStartService.setOnClickListener { startAirPlayService() }
+        binding.btnStopService.setOnClickListener { stopAirPlayService() }
+        binding.btnSettings.setOnClickListener {
+            startActivity(Intent(this, DisplayActivity::class.java))
+        }
+        binding.btnSettings.text = "Open Display"
+    }
+
     private fun observeViewModel() {
         viewModel.serviceStatus.observe(this) { isRunning ->
-            binding.apply {
-                btnStartService.isEnabled = !isRunning
-                btnStopService.isEnabled = isRunning
-                tvStatus.text = if (isRunning) "AirPlay Service Running" else "AirPlay Service Stopped"
-            }
+            binding.btnStartService.isEnabled = !isRunning
+            binding.btnStopService.isEnabled = isRunning
+            binding.tvStatus.text =
+                if (isRunning) "AirPlay Service Running" else "AirPlay Service Stopped"
         }
-        
         viewModel.connectionInfo.observe(this) { info ->
             binding.tvConnectionInfo.text = info
         }
     }
-    
-    private fun checkPermissions() {
-        val requiredPermissions = mutableListOf<String>().apply {
-            add(Manifest.permission.INTERNET)
-            add(Manifest.permission.ACCESS_NETWORK_STATE)
-            add(Manifest.permission.ACCESS_WIFI_STATE)
-            add(Manifest.permission.CHANGE_WIFI_MULTICAST_STATE)
-            add(Manifest.permission.WAKE_LOCK)
-            
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
+
+    private fun requestNeededPermissions() {
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed += Manifest.permission.POST_NOTIFICATIONS
             }
         }
-        
-        val missingPermissions = requiredPermissions.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed += Manifest.permission.NEARBY_WIFI_DEVICES
+            }
         }
-        
-        if (missingPermissions.isNotEmpty()) {
-            permissionLauncher.launch(missingPermissions.toTypedArray())
+        if (needed.isNotEmpty()) {
+            permissionLauncher.launch(needed.toTypedArray())
         } else {
-            checkOverlayPermission()
+            maybeStartService()
         }
-    }
-    
-    private fun checkOverlayPermission() {
+
         if (!Settings.canDrawOverlays(this)) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            overlayPermissionLauncher.launch(intent)
-        } else {
-            initializeServices()
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (e: Exception) {
+                Timber.w(e, "Overlay permission request failed")
+            }
         }
     }
-    
-    private fun initializeServices() {
+
+    private fun maybeStartService() {
         viewModel.initializeServices(this)
+        startAirPlayService()
     }
-    
+
     private fun startAirPlayService() {
         val intent = Intent(this, AirPlayReceiverService::class.java)
-        startForegroundService(intent)
-        
-        val discoveryIntent = Intent(this, NetworkDiscoveryService::class.java)
-        startService(discoveryIntent)
-        
+        ContextCompat.startForegroundService(this, intent)
         viewModel.setServiceRunning(true)
+        val ip = getDeviceIpAddress()
+        viewModel.updateConnectionInfo(
+            "Starting…\nDevice IP: $ip\nAirPlay port: 7000\nWaiting for Mac…"
+        )
     }
-    
+
     private fun stopAirPlayService() {
-        val intent = Intent(this, AirPlayReceiverService::class.java)
-        stopService(intent)
-        
-        val discoveryIntent = Intent(this, NetworkDiscoveryService::class.java)
-        stopService(discoveryIntent)
-        
+        stopService(Intent(this, AirPlayReceiverService::class.java))
+        stopService(Intent(this, NetworkDiscoveryService::class.java))
         viewModel.setServiceRunning(false)
+        viewModel.updateConnectionInfo("AirPlay service stopped")
+    }
+
+    private fun getDeviceIpAddress(): String {
+        return try {
+            val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            val ip = wm.connectionInfo.ipAddress
+            if (ip == 0) "Unknown" else String.format(
+                "%d.%d.%d.%d",
+                ip and 0xff, ip shr 8 and 0xff, ip shr 16 and 0xff, ip shr 24 and 0xff
+            )
+        } catch (e: Exception) {
+            "Unknown"
+        }
     }
 }
