@@ -3,150 +3,133 @@ package com.airplaymonitor.app.video
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.view.Surface
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Hardware H.264 decoder that accepts Annex-B access units (start-code delimited).
+ */
 class VideoDecoder {
-    
+
     private var mediaCodec: MediaCodec? = null
-    private var isDecoding = false
-    private val decoderScope = CoroutineScope(Dispatchers.Default + Job())
-    
+    private val decoding = AtomicBoolean(false)
     private var outputSurface: Surface? = null
-    private var onFrameDecodedCallback: (() -> Unit)? = null
-    
-    companion object {
-        private const val MIME_TYPE = "video/avc" // H.264
-        private const val TIMEOUT_US = 10000L
-    }
-    
+    private var width = 1920
+    private var height = 1080
+    private var configured = false
+    private var decoderThread: Thread? = null
+
     fun initialize(surface: Surface, width: Int = 1920, height: Int = 1080) {
+        outputSurface = surface
+        this.width = if (width > 0) width else 1920
+        this.height = if (height > 0) height else 1080
+        configured = false
+        Timber.i("VideoDecoder ready for surface ${this.width}x${this.height}")
+    }
+
+    /**
+     * Feed a config (SPS/PPS) or VCL frame. Config frames reconfigure the codec.
+     */
+    fun decodeFrame(frameData: ByteArray, isConfig: Boolean = false, ptsUs: Long = 0L) {
+        if (frameData.isEmpty()) return
         try {
-            outputSurface = surface
-            
-            // Create media format for H.264
-            val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height).apply {
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0)
-                setInteger(MediaFormat.KEY_MAX_WIDTH, width)
-                setInteger(MediaFormat.KEY_MAX_HEIGHT, height)
+            if (isConfig || !configured) {
+                configureCodec(frameData)
             }
-            
-            // Create and configure decoder
-            mediaCodec = MediaCodec.createDecoderByType(MIME_TYPE).apply {
-                configure(format, surface, null, 0)
-                start()
-            }
-            
-            isDecoding = true
-            Timber.i("Video decoder initialized for ${width}x${height}")
-            
-            // Start decoder thread
-            startDecoderThread()
-            
+            if (!configured) return
+            queueSample(frameData, ptsUs)
         } catch (e: Exception) {
-            Timber.e(e, "Failed to initialize video decoder")
-            cleanup()
+            Timber.e(e, "decodeFrame error")
+            // Attempt recovery
+            releaseCodec()
+            configured = false
         }
     }
-    
-    fun decodeFrame(frameData: ByteArray) {
-        if (!isDecoding || mediaCodec == null) {
-            return
+
+    private fun configureCodec(csd: ByteArray) {
+        val surface = outputSurface ?: return
+        releaseCodec()
+
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setByteBuffer("csd-0", ByteBuffer.wrap(csd))
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
         }
-        
-        try {
-            val codec = mediaCodec ?: return
-            
-            // Get input buffer
-            val inputBufferIndex = codec.dequeueInputBuffer(TIMEOUT_US)
-            if (inputBufferIndex >= 0) {
-                val inputBuffer = codec.getInputBuffer(inputBufferIndex)
-                inputBuffer?.let { buffer ->
-                    buffer.clear()
-                    buffer.put(frameData)
-                    
-                    codec.queueInputBuffer(
-                        inputBufferIndex,
-                        0,
-                        frameData.size,
-                        System.nanoTime() / 1000, // presentation time in microseconds
-                        0
-                    )
-                }
+
+        mediaCodec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+            configure(format, surface, null, 0)
+            start()
+        }
+        decoding.set(true)
+        configured = true
+        startOutputLoop()
+        Timber.i("MediaCodec configured ${width}x${height}, csd=${csd.size} bytes")
+    }
+
+    private fun queueSample(data: ByteArray, ptsUs: Long) {
+        val codec = mediaCodec ?: return
+        val index = codec.dequeueInputBuffer(10_000)
+        if (index >= 0) {
+            val buffer = codec.getInputBuffer(index) ?: return
+            buffer.clear()
+            if (data.size > buffer.capacity()) {
+                Timber.w("Frame too large for input buffer: ${data.size}")
+                return
             }
-            
-        } catch (e: Exception) {
-            Timber.e(e, "Error decoding frame")
+            buffer.put(data)
+            codec.queueInputBuffer(index, 0, data.size, ptsUs, 0)
         }
     }
-    
-    private fun startDecoderThread() {
-        decoderScope.launch {
-            val codec = mediaCodec ?: return@launch
-            val bufferInfo = MediaCodec.BufferInfo()
-            
-            while (isDecoding) {
+
+    private fun startOutputLoop() {
+        decoderThread?.interrupt()
+        decoderThread = Thread({
+            val info = MediaCodec.BufferInfo()
+            while (decoding.get()) {
                 try {
-                    val outputBufferIndex = codec.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
-                    
+                    val codec = mediaCodec ?: break
+                    val outIndex = codec.dequeueOutputBuffer(info, 10_000)
                     when {
-                        outputBufferIndex >= 0 -> {
-                            // Frame decoded successfully
-                            codec.releaseOutputBuffer(outputBufferIndex, true)
-                            onFrameDecodedCallback?.invoke()
-                        }
-                        
-                        outputBufferIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            val newFormat = codec.outputFormat
-                            Timber.d("Output format changed: $newFormat")
-                        }
-                        
-                        outputBufferIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                            // No output available yet
-                        }
-                        
-                        else -> {
-                            Timber.w("Unexpected output buffer index: $outputBufferIndex")
+                        outIndex >= 0 -> codec.releaseOutputBuffer(outIndex, true)
+                        outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            Timber.d("Output format: ${codec.outputFormat}")
                         }
                     }
-                    
                 } catch (e: Exception) {
-                    if (isDecoding) {
-                        Timber.e(e, "Error in decoder thread")
-                    }
+                    if (decoding.get()) Timber.w(e, "Output loop error")
                     break
                 }
             }
-        }
+        }, "H264Output").also { it.start() }
     }
-    
+
     fun stop() {
-        isDecoding = false
-        cleanup()
+        decoding.set(false)
+        releaseCodec()
+        Timber.d("VideoDecoder stopped")
     }
-    
-    private fun cleanup() {
+
+    private fun releaseCodec() {
+        decoding.set(false)
         try {
-            mediaCodec?.let { codec ->
-                if (isDecoding) {
-                    codec.stop()
-                }
-                codec.release()
-            }
-            mediaCodec = null
-            
-            Timber.d("Video decoder cleaned up")
-            
-        } catch (e: Exception) {
-            Timber.e(e, "Error cleaning up video decoder")
+            decoderThread?.join(500)
+        } catch (_: Exception) {
         }
+        decoderThread = null
+        try {
+            mediaCodec?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            mediaCodec?.release()
+        } catch (_: Exception) {
+        }
+        mediaCodec = null
+        configured = false
     }
-    
-    fun setOnFrameDecodedCallback(callback: () -> Unit) {
-        onFrameDecodedCallback = callback
+
+    fun updateSize(w: Int, h: Int) {
+        if (w > 0) width = w
+        if (h > 0) height = h
     }
 }

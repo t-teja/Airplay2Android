@@ -52,19 +52,44 @@ class ExtendedDisplayService : Service() {
     override fun onCreate() {
         super.onCreate()
         Timber.d("ExtendedDisplayService created")
-        
+
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         mediaProjectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        
+
         createNotificationChannel()
-        setupOverlayWindow()
+        // Don't setup overlay window here - do it after startForeground() in onStartCommand
     }
-    
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Timber.d("ExtendedDisplayService started")
-        
-        startForeground(NOTIFICATION_ID, createNotification())
-        
+        Timber.d("ExtendedDisplayService onStartCommand called")
+
+        try {
+            // CRITICAL: Call startForeground() immediately to avoid crash
+            Timber.d("Calling startForeground() immediately...")
+            startForeground(NOTIFICATION_ID, createNotification())
+            Timber.d("startForeground() completed successfully")
+
+            // Setup overlay window in a separate thread to avoid blocking
+            Thread {
+                try {
+                    Timber.d("Setting up overlay window in background thread...")
+                    setupOverlayWindow()
+                    Timber.d("Overlay window setup completed")
+                } catch (e: Exception) {
+                    Timber.e(e, "Failed to setup overlay window, but service will continue")
+                }
+            }.start()
+
+        } catch (e: Exception) {
+            Timber.e(e, "Critical error in onStartCommand")
+            // Even if there's an error, try to call startForeground to prevent crash
+            try {
+                startForeground(NOTIFICATION_ID, createBasicNotification())
+            } catch (e2: Exception) {
+                Timber.e(e2, "Failed to start foreground service")
+            }
+        }
+
         return START_STICKY
     }
     
@@ -99,7 +124,7 @@ class ExtendedDisplayService : Service() {
             this, 0, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Extended Display Active")
             .setContentText("Android device acting as extended display")
@@ -107,6 +132,15 @@ class ExtendedDisplayService : Service() {
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
+    }
+
+    private fun createBasicNotification(): Notification {
+        // Minimal notification for emergency fallback
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Extended Display")
+            .setContentText("Service running")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
             .build()
     }
     

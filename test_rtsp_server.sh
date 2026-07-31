@@ -14,7 +14,7 @@ if [ -z "$ANDROID_IP" ]; then
     exit 1
 fi
 
-RTSP_PORT=7000
+RTSP_PORT=7101
 RTSP_URL="rtsp://$ANDROID_IP:$RTSP_PORT"
 
 echo ""

@@ -13,7 +13,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 
-class RTSPServer(private val port: Int = 7000) {
+class RTSPServer(private val port: Int = 7101) {
     
     private var serverSocket: ServerSocket? = null
     private val isRunning = AtomicBoolean(false)
@@ -32,33 +32,59 @@ class RTSPServer(private val port: Int = 7000) {
             Timber.w("RTSP Server already running")
             return
         }
-        
-        serverScope.launch {
-            try {
-                serverSocket = ServerSocket(port)
-                isRunning.set(true)
-                
-                Timber.i("RTSP Server started on port $port")
-                
-                while (isRunning.get()) {
-                    try {
-                        val clientSocket = serverSocket?.accept()
-                        clientSocket?.let { socket ->
-                            launch {
-                                handleClient(socket)
+
+        try {
+            // Bind socket synchronously first
+            serverSocket = ServerSocket()
+            serverSocket?.bind(java.net.InetSocketAddress("0.0.0.0", port))
+            isRunning.set(true)
+
+            Timber.i("RTSP Server started on port $port (all interfaces)")
+            Timber.i("📍 RTSP Server socket bound to: ${serverSocket?.localSocketAddress}")
+
+            // Start accepting connections in background
+            serverScope.launch {
+                try {
+                    while (isRunning.get()) {
+                        try {
+                            val clientSocket = serverSocket?.accept()
+                            clientSocket?.let { socket ->
+                                launch {
+                                    handleClient(socket)
+                                }
+                            }
+                        } catch (e: Exception) {
+                            if (isRunning.get()) {
+                                Timber.e(e, "Error accepting client connection")
                             }
                         }
-                    } catch (e: Exception) {
-                        if (isRunning.get()) {
-                            Timber.e(e, "Error accepting client connection")
-                        }
                     }
+                } catch (e: Exception) {
+                    Timber.e(e, "RTSP server loop error")
                 }
-                
-            } catch (e: Exception) {
-                Timber.e(e, "Failed to start RTSP server")
-                isRunning.set(false)
             }
+
+        } catch (e: Exception) {
+            Timber.e(e, "❌ Failed to start RTSP server on port $port")
+            Timber.e("Error details: ${e.message}")
+            Timber.e("Error type: ${e.javaClass.simpleName}")
+            when (e) {
+                is java.net.BindException -> {
+                    Timber.e("🔒 Port $port is already in use or permission denied")
+                    Timber.e("💡 Try restarting the app or check if another service is using this port")
+                }
+                is java.net.SocketException -> {
+                    Timber.e("🌐 Network socket error - check network connectivity")
+                }
+                is SecurityException -> {
+                    Timber.e("🔐 Security permission denied - check app permissions")
+                }
+                else -> {
+                    Timber.e("Stack trace: ${e.stackTraceToString()}")
+                }
+            }
+            isRunning.set(false)
+            throw e  // Re-throw to let caller know about the failure
         }
     }
     
@@ -66,9 +92,9 @@ class RTSPServer(private val port: Int = 7000) {
         if (!isRunning.get()) {
             return
         }
-        
+
         isRunning.set(false)
-        
+
         try {
             serverSocket?.close()
             serverSocket = null
@@ -76,6 +102,10 @@ class RTSPServer(private val port: Int = 7000) {
         } catch (e: Exception) {
             Timber.e(e, "Error stopping RTSP server")
         }
+    }
+
+    fun isRunning(): Boolean {
+        return isRunning.get()
     }
     
     fun setVideoStreamCallback(callback: (ByteArray) -> Unit) {

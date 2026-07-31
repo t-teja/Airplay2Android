@@ -1,0 +1,55 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Files for the ART/Dalvik VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+release/
+
+# Gradle files
+.gradle/
+build/
+**/build/
+
+# Local configuration
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.ipr
+*.iws
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# NDK
+obj/
+
+# OS
+.DS_Store
+**/.DS_Store
+Thumbs.db
+
+# Logs / local test dumps
+*.log
+mdns_scan_result.txt
+current_mdns_scan.txt
+*_scan.txt
+our_*.txt
+working_app_*.txt
+response_diff.txt
+
+# Kotlin
+.kotlin/

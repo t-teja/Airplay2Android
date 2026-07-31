@@ -1,82 +1,63 @@
-# AirPlay Monitor Testing Instructions - UPDATED
+# AirPlay Monitor — Mac → Android secondary display
 
-## Current Status ✅
-- **Discovery Fixed**: Proper mDNS/Bonjour implementation - your Mac can now see "AirPlay Monitor"
-- **Connection Enhanced**: Added HTTP server for proper AirPlay protocol handling
-- **Dual Server Setup**: HTTP (port 7000) + RTSP (port 7001) for complete AirPlay support
-- **Crash Issues Resolved**: App runs stable without permission errors
+## What this app does
 
-## Testing Steps
+Turns your Android tablet into an **AirPlay receiver**. On a Mac on the same Wi‑Fi network you can:
 
-### 1. Launch the App
-- Open "AirPlay Monitor" on your Android device
-- Grant all requested permissions when prompted
+1. Open **Control Center → Screen Mirroring**
+2. Select **AirPlay Monitor**
+3. Choose **Mirror** or **Use As Separate Display**
 
-### 2. Start the Service
-- Tap "Start AirPlay Service"
-- You should see a notification indicating the service is running
-- Check the app status - it should show:
-  - Device IP: 192.168.0.18 (your actual IP)
-  - HTTP Port: 7000 (AirPlay)
-  - RTSP Port: 7001 (Video)
-  - "Waiting for connections..."
+The tablet shows the mirrored (or extended) desktop fullscreen.
 
-### 3. Check Network Discovery
-The app attempts to register itself as an AirPlay receiver using Android's Network Service Discovery (NSD). However, this might not be fully compatible with Mac's AirPlay discovery.
+## Setup
 
-### 4. Manual Connection Testing
-Since automatic discovery might not work immediately, you can test the RTSP server directly:
+1. Build and install the debug APK:
+   ```bash
+   ./gradlew :app:assembleDebug
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+2. Open **AirPlay Monitor** on the tablet.
+3. Grant notification / nearby-devices permissions if prompted.
+4. Wait until the status says the service is running (port **7000**).
+5. On the Mac, open Screen Mirroring and pick **AirPlay Monitor**.
 
-1. **Find your Android device's IP address:**
-   - Go to Settings > WiFi > Connected network details
-   - Note the IP address (e.g., 192.168.1.100)
+## Requirements
 
-2. **Test RTSP server:**
-   - The app runs an RTSP server on port 7000
-   - You can test if it's running by connecting to: `rtsp://[ANDROID_IP]:7000`
+- Android 7.0+ tablet and Mac on the **same Wi‑Fi** (not guest/isolated/VPN-split).
+- Multicast/mDNS allowed on the network (many “AP isolation” / enterprise Wi‑Fi break discovery).
+- Firewall on Mac must allow local network access to the tablet.
 
-### 5. Troubleshooting
+## Logs
 
-#### If the device doesn't appear in Mac's AirPlay menu:
-1. **Check same network:** Ensure both devices are on the same WiFi network
-2. **Check firewall:** Disable any firewall on Mac temporarily
-3. **Restart services:** Stop and start the AirPlay service in the app
-4. **Check logs:** Use Android Studio's logcat to see debug messages
+```bash
+adb logcat -s AirPlayMonitor:* Timber:* FairPlayNative:* AirPlay:*
+# or broader:
+adb logcat | grep -iE 'airplay|fairplay|mirror|jmdns'
+```
 
-#### Common issues:
-- **Permission denied:** Make sure all permissions are granted
-- **Network issues:** Both devices must be on same WiFi network
-- **Service not starting:** Check notification area for service status
+## Architecture (v1.1)
 
-## Next Steps for Full Compatibility
+| Piece | Role |
+|--------|------|
+| `AirPlayServer` | HTTP/RTSP on port 7000 (info, pair, FairPlay, SETUP, RECORD) |
+| `NetworkDiscoveryService` | JmDNS `_airplay._tcp` + `_raop._tcp` |
+| `FairPlaySession` + native PlayFair | Decrypts stream AES key |
+| `MirrorStreamServer` | TCP video frames (128-byte headers + H.264) |
+| `VideoDecoder` + `DisplayActivity` | MediaCodec → fullscreen SurfaceView |
 
-To make the device properly discoverable by Mac's AirPlay, we need to:
+## Known limitations
 
-1. **Implement proper mDNS/Bonjour advertising** with correct TXT records
-2. **Add AirPlay-specific service properties** that Mac expects
-3. **Implement proper AirPlay authentication** if required
-4. **Test with actual video streaming** once discovery works
+- Audio from the Mac is not rendered yet (video path is primary for secondary display).
+- Some locked-down networks block mDNS; both devices must be on a normal LAN.
+- FairPlay DRM movie content (Apple TV app) is not supported (same as other open receivers).
+- First connection can take a few seconds while pairing completes.
 
-## Current Limitations
+## Troubleshooting
 
-- Network discovery uses Android NSD instead of full mDNS/Bonjour
-- No audio streaming implemented yet
-- Video decoding is basic H.264 implementation
-- No touch input forwarding
-
-## Debugging
-
-To see what's happening:
-1. Connect device to computer
-2. Open Android Studio
-3. View logcat for "AirPlayMonitor" or "Timber" logs
-4. Look for network discovery and RTSP server messages
-
-## Manual Testing Alternative
-
-If automatic discovery doesn't work, you can test the core functionality by:
-1. Using a network scanner to verify the RTSP server is running on port 7000
-2. Using VLC or another RTSP client to connect to `rtsp://[ANDROID_IP]:7000`
-3. Checking if the server responds to RTSP commands
-
-Let me know what you observe when testing, and I can help debug and improve the discovery mechanism!
+| Symptom | What to try |
+|---------|-------------|
+| Device not listed on Mac | Same Wi‑Fi; restart service; `dns-sd -B _airplay._tcp` on Mac |
+| Connects then drops | Check logcat for pair-verify / fp-setup errors |
+| Black screen | Confirm frames in log (`Video streaming active`); reopen Display |
+| Port in use | Reboot tablet or stop other AirPlay apps using 7000 |

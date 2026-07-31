@@ -1,170 +1,71 @@
-# AirPlay Monitor - Android Extended Display
+# AirPlay Monitor — Android as Mac secondary display
 
-An Android application that receives AirPlay mirroring from Mac devices and functions as an extended display with good stability and performance.
+Receive **AirPlay screen mirroring** from a Mac on an Android tablet so you can use the tablet as a wireless second monitor.
 
 ## Features
 
-- **AirPlay Receiver**: Implements AirPlay protocol to receive screen mirroring from Mac devices
-- **Extended Display**: Functions as a secondary display for Mac computers
-- **Network Discovery**: Automatic discovery via Bonjour/mDNS protocol
-- **Video Decoding**: Hardware-accelerated H.264 video decoding
-- **Performance Monitoring**: Real-time performance metrics and optimization
-- **Connection Management**: Robust connection handling with automatic reconnection
-- **Buffer Management**: Optimized video frame buffering for smooth playback
+- mDNS / Bonjour discovery (`_airplay._tcp` + `_raop._tcp`)
+- AirPlay legacy mirror protocol (pairing, FairPlay, SETUP/RECORD)
+- Encrypted H.264 mirror stream → MediaCodec → fullscreen display
+- Foreground service so streaming continues in the background
 
 ## Requirements
 
-- Android 7.0 (API level 24) or higher
-- WiFi connection (same network as Mac)
-- Mac with AirPlay support
-- Sufficient device performance for video decoding
+- Android 7.0+ (API 24)
+- Mac and tablet on the **same Wi‑Fi** (no client isolation)
+- NDK 27 (for FairPlay native library; installed automatically if SDK is configured)
 
-## Installation
+## Build & install
 
-1. Clone this repository
-2. Open in Android Studio
-3. Build and install on your Android device
-4. Grant required permissions when prompted
+```bash
+./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
 ## Usage
 
-### On Android Device:
-1. Launch the AirPlay Monitor app
-2. Tap "Start AirPlay Service"
-3. Ensure your device is connected to the same WiFi network as your Mac
-4. The device will appear as "AirPlay Monitor" in available displays
+### Android
+1. Open **AirPlay Monitor**
+2. Allow notifications / nearby devices if asked
+3. Service auto-starts and shows as **AirPlay Monitor** on the LAN (port **7000**)
 
-### On Mac:
-1. Click the AirPlay icon in the menu bar (or go to System Preferences > Displays)
-2. Select "AirPlay Monitor" from the list of available displays
-3. Choose "Extend Desktop" for extended display mode or "Mirror Display" for mirroring
-4. Your Android device will now function as an extended display
+### Mac
+1. Control Center → **Screen Mirroring**
+2. Select **AirPlay Monitor**
+3. Choose **Mirror** or **Use As Separate Display**
+4. The tablet opens a fullscreen viewer when the stream starts
 
-## Architecture
+## Project layout
 
-### Core Components
-
-- **NetworkDiscoveryService**: Handles mDNS/Bonjour service advertisement
-- **RTSPServer**: Implements RTSP protocol for AirPlay communication
-- **AirPlayReceiverService**: Main service coordinating all components
-- **VideoDecoder**: Hardware-accelerated H.264 video decoding
-- **VideoRenderer**: Renders decoded video frames to display surface
-- **ExtendedDisplayService**: Manages virtual display functionality
-- **ConnectionManager**: Monitors network connectivity and handles reconnection
-- **PerformanceMonitor**: Tracks performance metrics and optimization
-- **BufferManager**: Manages video frame buffering for smooth playback
-
-### Protocol Implementation
-
-The app implements the AirPlay mirroring protocol including:
-- mDNS service discovery
-- RTSP session management
-- H.264 video stream reception
-- Real-time video decoding and rendering
-
-## Performance Optimization
-
-- **Hardware Acceleration**: Uses Android's MediaCodec for H.264 decoding
-- **Buffer Management**: Intelligent frame buffering to prevent drops
-- **Memory Pool**: Reuses byte arrays to reduce garbage collection
-- **Performance Monitoring**: Real-time metrics for optimization
-- **Adaptive Quality**: Adjusts based on device performance
-
-## Permissions Required
-
-- `INTERNET`: Network communication
-- `ACCESS_NETWORK_STATE`: Network status monitoring
-- `ACCESS_WIFI_STATE`: WiFi information access
-- `CHANGE_WIFI_MULTICAST_STATE`: mDNS functionality
-- `SYSTEM_ALERT_WINDOW`: Overlay display
-- `FOREGROUND_SERVICE`: Background service operation
-- `WAKE_LOCK`: Prevent device sleep during streaming
-
-## Troubleshooting
-
-### Connection Issues
-- Ensure both devices are on the same WiFi network
-- Check firewall settings on Mac
-- Restart the AirPlay service if connection fails
-
-### Performance Issues
-- Close other apps to free up resources
-- Check WiFi signal strength
-- Monitor performance metrics in the app
-
-### Video Quality Issues
-- Ensure strong WiFi connection
-- Check device hardware capabilities
-- Monitor dropped frame rates
-
-## Development
-
-### Building
-```bash
-./gradlew assembleDebug
+```
+app/src/main/java/com/airplaymonitor/app/
+  protocol/     AirPlayServer, FairPlay, pairing, mirror TCP, binary plist
+  service/      Foreground receiver + mDNS
+  video/        MediaCodec decoder + frame bus
+  ui/           Main + fullscreen Display
+app/src/main/cpp/   PlayFair (FairPlay ekey decrypt) via JNI
 ```
 
-### Testing
-```bash
-./gradlew test
-./gradlew connectedAndroidTest
-```
+## Limitations
 
-### Dependencies
-- AndroidX libraries for modern Android development
-- JmDNS for network discovery
-- Media3 for video processing
-- Kotlin Coroutines for asynchronous operations
-- Timber for logging
+- Audio not rendered yet
+- DRM video (Apple TV app) is not decryptable
+- Enterprise / guest Wi‑Fi that blocks multicast will hide the device from the Mac
 
-## Technical Details
+## Credits & third-party code
 
-### Video Processing
-- Supports H.264 video streams
-- Hardware-accelerated decoding via MediaCodec
-- Configurable resolution and frame rate
-- Adaptive bitrate based on network conditions
+See **[THIRD_PARTY.md](THIRD_PARTY.md)** for full notices.
 
-### Network Protocol
-- Implements AirPlay RTSP protocol
-- mDNS service advertisement
-- TCP connection management
-- Error recovery and reconnection
+- **Protocol reference** (not a full copy of those repos):  
+  [RPiPlay](https://github.com/FD-/RPiPlay), [UxPlay](https://github.com/FDH2/UxPlay), [shairplay](https://github.com/juhovh/shairplay)
+- **Vendored:** PlayFair C sources under `app/src/main/cpp/playfair/` (upstream license applies)
+- **Dependencies:** JmDNS, Bouncy Castle, AndroidX (via Gradle)
 
-### Display Management
-- Overlay window for extended display
-- Fullscreen mode support
-- Touch input handling (future enhancement)
-- Multi-resolution support
-
-## Known Limitations
-
-- Audio streaming not yet implemented
-- Touch input from Android to Mac not supported
-- Limited to H.264 video codec
-- Requires same WiFi network
-
-## Future Enhancements
-
-- Audio streaming support
-- Touch input forwarding
-- Multiple codec support
-- Direct WiFi connection
-- Improved UI/UX
-- Settings configuration
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests if applicable
-5. Submit a pull request
+You do not need git submodules to other AirPlay projects to build this app.
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+- App code: MIT (unless otherwise noted)
+- PlayFair: original license in `app/src/main/cpp/playfair/LICENSE.md`
 
-## Disclaimer
-
-This is an educational project implementing the AirPlay protocol. AirPlay is a trademark of Apple Inc. This implementation is not affiliated with or endorsed by Apple Inc.
+This project is not affiliated with Apple Inc. AirPlay is a trademark of Apple Inc.

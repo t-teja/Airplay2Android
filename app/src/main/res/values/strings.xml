@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">AirPlay Monitor</string>
-    <string name="instructions">1. Start the AirPlay service\n2. On your Mac, go to System Preferences > Displays\n3. Select "AirPlay Monitor" from the AirPlay dropdown\n4. Choose "Extend Desktop" or "Mirror Display"</string>
+    <string name="instructions">1. Connect this tablet to the same Wi‑Fi as your Mac\n2. Start the AirPlay service (auto-starts)\n3. On Mac: Control Center → Screen Mirroring → “AirPlay Monitor”\n4. Pick Mirror or Use As Separate Display\n5. The tablet will open a fullscreen display automatically</string>
     <string name="notification_channel_name">AirPlay Service</string>
     <string name="notification_channel_description">AirPlay receiver service notifications</string>
     <string name="service_running_title">AirPlay Monitor Active</string>
