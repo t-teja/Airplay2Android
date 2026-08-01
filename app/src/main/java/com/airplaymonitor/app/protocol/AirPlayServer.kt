@@ -228,10 +228,10 @@ class AirPlayServer(
                 handleTeardown(output, isRtsp, cseq)
 
             method == "GET_PARAMETER" ->
-                sendOk(output, isRtsp, cseq)
+                handleGetParameter(request, output, isRtsp, cseq)
 
             method == "SET_PARAMETER" ->
-                sendOk(output, isRtsp, cseq)
+                handleSetParameter(request, output, isRtsp, cseq)
 
             method == "FLUSH" ->
                 sendOk(output, isRtsp, cseq)
@@ -451,6 +451,37 @@ class AirPlayServer(
             "SETUP response eventPort=$DEFAULT_PORT timingPort=$timingPort " +
                 "hasStreams=${streamsNode != null} body=${body.size}"
         )
+    }
+
+    private fun handleGetParameter(
+        request: Request,
+        output: OutputStream,
+        isRtsp: Boolean,
+        cseq: String
+    ) {
+        val bodyText = request.body.toString(StandardCharsets.UTF_8)
+        Timber.i("GET_PARAMETER body='$bodyText'")
+        // RPiPlay: volume query must return a value or the client aborts
+        val responseBody = when {
+            bodyText.contains("volume") -> "volume: 0.0\r\n"
+            else -> "volume: 0.0\r\n"
+        }
+        sendBytes(
+            output, isRtsp, 200, "OK", cseq,
+            "text/parameters",
+            responseBody.toByteArray(StandardCharsets.US_ASCII)
+        )
+    }
+
+    private fun handleSetParameter(
+        request: Request,
+        output: OutputStream,
+        isRtsp: Boolean,
+        cseq: String
+    ) {
+        val ct = request.headers["content-type"] ?: ""
+        Timber.i("SET_PARAMETER ct=$ct body=${request.body.size}")
+        sendOk(output, isRtsp, cseq)
     }
 
     private fun handleRecord(output: OutputStream, isRtsp: Boolean, cseq: String) {
