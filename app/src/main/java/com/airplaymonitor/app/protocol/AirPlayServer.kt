@@ -257,10 +257,40 @@ class AirPlayServer(
 
     private fun sendServerInfo(output: OutputStream, isRtsp: Boolean, cseq: String) {
         val pkBytes = DeviceIdentity.publicKeyBytes()
+        // Full legacy /info body (RPiPlay-shaped). Missing "displays" causes Mac
+        // screen-mirroring sessions to abort after the first SETUP.
+        val audioFormat = { type: Long ->
+            BinaryPlist.dictOf(
+                "type" to BinaryPlist.Value.Integer(type),
+                "audioInputFormats" to BinaryPlist.Value.Integer(67108860),
+                "audioOutputFormats" to BinaryPlist.Value.Integer(67108860)
+            )
+        }
+        val audioLatency = { type: Long ->
+            BinaryPlist.dictOf(
+                "outputLatencyMicros" to BinaryPlist.Value.Integer(0),
+                "type" to BinaryPlist.Value.Integer(type),
+                "audioType" to BinaryPlist.Value.Str("default"),
+                "inputLatencyMicros" to BinaryPlist.Value.Integer(0)
+            )
+        }
+        val display = BinaryPlist.dictOf(
+            "uuid" to BinaryPlist.Value.Str("e0ff8a27-6738-3d56-8a16-cc53aacee925"),
+            "widthPhysical" to BinaryPlist.Value.Integer(0),
+            "heightPhysical" to BinaryPlist.Value.Integer(0),
+            "width" to BinaryPlist.Value.Integer(1920),
+            "height" to BinaryPlist.Value.Integer(1080),
+            "widthPixels" to BinaryPlist.Value.Integer(1920),
+            "heightPixels" to BinaryPlist.Value.Integer(1080),
+            "rotation" to BinaryPlist.Value.Bool(false),
+            "refreshRate" to BinaryPlist.Value.Real(1.0 / 60.0),
+            "overscanned" to BinaryPlist.Value.Bool(false),
+            "features" to BinaryPlist.Value.Integer(14)
+        )
         val root = BinaryPlist.dictOf(
             "deviceID" to BinaryPlist.Value.Str(deviceId),
-            "features" to BinaryPlist.Value.Integer((FEATURES_HI shl 32) or (FEATURES and 0xFFFFFFFFL)),
-            "statusFlags" to BinaryPlist.Value.Integer(0x4),
+            "features" to BinaryPlist.Value.Integer((0x1EL shl 32) or 0x5A7FFFF7L),
+            "statusFlags" to BinaryPlist.Value.Integer(68),
             "model" to BinaryPlist.Value.Str(MODEL),
             "sourceVersion" to BinaryPlist.Value.Str(SRCVERS),
             "keepAliveLowPower" to BinaryPlist.Value.Bool(true),
@@ -269,14 +299,17 @@ class AirPlayServer(
             "vv" to BinaryPlist.Value.Integer(2),
             "pk" to BinaryPlist.Value.Data(pkBytes),
             "pi" to BinaryPlist.Value.Str(PI),
-            "macAddress" to BinaryPlist.Value.Str(deviceId)
+            "macAddress" to BinaryPlist.Value.Str(deviceId),
+            "audioFormats" to BinaryPlist.Value.Arr(listOf(audioFormat(100), audioFormat(101))),
+            "audioLatencies" to BinaryPlist.Value.Arr(listOf(audioLatency(100), audioLatency(101))),
+            "displays" to BinaryPlist.Value.Arr(listOf(display))
         )
         val body = BinaryPlist.write(root)
         sendBytes(
             output, isRtsp, 200, "OK", cseq,
             "application/x-apple-binary-plist", body
         )
-        Timber.i("Sent /info (${body.size} bytes) pk=${DeviceIdentity.publicKeyHex().take(16)}…")
+        Timber.i("Sent /info (${body.size} bytes) with displays")
     }
 
     private fun handleFpSetup(request: Request, output: OutputStream, isRtsp: Boolean, cseq: String) {
@@ -414,7 +447,10 @@ class AirPlayServer(
             output, isRtsp, 200, "OK", cseq,
             "application/x-apple-binary-plist", body
         )
-        Timber.i("SETUP response eventPort=$DEFAULT_PORT timingPort=$timingPort streams=${streamsNode != null}")
+        Timber.i(
+            "SETUP response eventPort=$DEFAULT_PORT timingPort=$timingPort " +
+                "hasStreams=${streamsNode != null} body=${body.size}"
+        )
     }
 
     private fun handleRecord(output: OutputStream, isRtsp: Boolean, cseq: String) {

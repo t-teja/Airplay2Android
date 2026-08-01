@@ -8,9 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.airplaymonitor.app.R
@@ -27,13 +25,9 @@ class AirPlayReceiverService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var isConnected = false
     private var isStreaming = false
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var reannounceRunnable: Runnable? = null
-
     companion object {
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "airplay_service_channel"
-        private const val REANNOUNCE_MS = 60_000L
 
         const val ACTION_STATUS = "com.airplaymonitor.app.STATUS"
         const val EXTRA_RUNNING = "running"
@@ -124,29 +118,9 @@ class AirPlayReceiverService : Service() {
         } else {
             updateNotification("Discoverable as ${AirPlayAdvertiser.SERVICE_NAME}")
             publishReadyStatus("Discoverable as ${AirPlayAdvertiser.SERVICE_NAME}")
-            scheduleReannounce()
+            // Do NOT periodically stop/restart JmDNS — it blocks the main thread
+            // for seconds and drops in-flight AirPlay TCP sessions.
         }
-    }
-
-    private fun scheduleReannounce() {
-        reannounceRunnable?.let { mainHandler.removeCallbacks(it) }
-        val runnable = object : Runnable {
-            override fun run() {
-                if (airPlayServer?.isRunning() != true) return
-                try {
-                    Timber.i("Re-announcing AirPlay mDNS")
-                    advertiser?.stop()
-                    advertiser = AirPlayAdvertiser(this@AirPlayReceiverService)
-                    advertiser?.start()
-                    publishReadyStatus()
-                } catch (e: Exception) {
-                    Timber.w(e, "Re-announce failed")
-                }
-                mainHandler.postDelayed(this, REANNOUNCE_MS)
-            }
-        }
-        reannounceRunnable = runnable
-        mainHandler.postDelayed(runnable, REANNOUNCE_MS)
     }
 
     private fun publishReadyStatus(message: String? = null) {
@@ -161,8 +135,6 @@ class AirPlayReceiverService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         Timber.i("AirPlayReceiverService onDestroy")
-        reannounceRunnable?.let { mainHandler.removeCallbacks(it) }
-        reannounceRunnable = null
         try {
             advertiser?.stop()
             advertiser = null
