@@ -29,8 +29,10 @@ class AirPlayServer(
         private const val SERVER_NAME = "AirTunes/220.68"
         private const val MODEL = "AppleTV3,2"
         private const val SRCVERS = "220.68"
-        private const val FEATURES: Long = 0x5A7FFFF7L
-        private const val FEATURES_HI: Long = 0x1EL
+        // Legacy feature mask (matches UxPlay TXT 0x5A7FFEE6)
+        private const val FEATURES: Long = 0x5A7FFEE6L
+        private const val FEATURES_HI: Long = 0x0L
+        private const val PI = "2e388006-13ba-4041-9a67-25dd4a43d536"
     }
 
     private var serverSocket: ServerSocket? = null
@@ -38,12 +40,13 @@ class AirPlayServer(
     private var serverJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + Job())
 
+    // Shared across connections on this receiver (same as RPiPlay global + session flow)
     private val fairPlay = FairPlaySession()
     private val pairing = PairingSession()
     private val decryptor = MirrorAesDecryptor()
     private var mirrorServer: MirrorStreamServer? = null
+    private val timingSync = TimingSync()
     private var timingPort = 0
-    private var eventPort = 0
 
     private var onConnectionChanged: ((Boolean) -> Unit)? = null
     private var onStreamingStarted: (() -> Unit)? = null
@@ -91,6 +94,7 @@ class AirPlayServer(
         serverSocket = null
         mirrorServer?.stop()
         mirrorServer = null
+        timingSync.stop()
         serverJob?.cancel()
         Timber.i("AirPlay server stopped")
     }
@@ -98,20 +102,27 @@ class AirPlayServer(
     fun isRunning(): Boolean = running.get()
 
     private fun handleClient(socket: Socket) {
+        val clientHost = (socket.remoteSocketAddress as? InetSocketAddress)?.address
         try {
             socket.tcpNoDelay = true
+            socket.keepAlive = true
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
-            Timber.d("Client connected: ${socket.remoteSocketAddress}")
+            Timber.i("Client connected: ${socket.remoteSocketAddress}")
             onConnectionChanged?.invoke(true)
 
             while (running.get() && !socket.isClosed) {
                 val request = readRequest(input) ?: break
-                Timber.i("AirPlay ${request.method} ${request.uri}")
-                handleRequest(request, output)
+                Timber.i(
+                    "AirPlay ${request.method} ${request.uri} " +
+                        "proto=${request.protocol} body=${request.body.size} " +
+                        "cseq=${request.headers["cseq"]}"
+                )
+                handleRequest(request, output, clientHost)
             }
+            Timber.i("Client closed: ${socket.remoteSocketAddress}")
         } catch (e: Exception) {
-            Timber.d(e, "Client session ended")
+            Timber.w(e, "Client session ended: ${socket.remoteSocketAddress}")
         } finally {
             try {
                 socket.close()
@@ -180,72 +191,106 @@ class AirPlayServer(
         return bos.toString(StandardCharsets.UTF_8.name())
     }
 
-    private fun handleRequest(request: Request, output: OutputStream) {
-        val path = request.uri.substringBefore('?')
-        val isRtsp = request.protocol.uppercase(Locale.US).startsWith("RTSP")
+    private fun handleRequest(
+        request: Request,
+        output: OutputStream,
+        clientHost: java.net.InetAddress?
+    ) {
+        val path = request.uri.substringBefore('?').lowercase(Locale.US)
+        val method = request.method.uppercase(Locale.US)
+        val isRtsp = request.protocol.uppercase(Locale.US).startsWith("RTSP") ||
+            request.headers.containsKey("cseq")
         val cseq = request.headers["cseq"] ?: "0"
 
         when {
-            request.method == "GET" && (path == "/server-info" || path == "/info") ->
+            method == "GET" && (path == "/server-info" || path == "/info" || path.endsWith("/info")) ->
                 sendServerInfo(output, isRtsp, cseq)
 
-            request.method == "POST" && path == "/fp-setup" ->
+            method == "POST" && path.contains("fp-setup") ->
                 handleFpSetup(request, output, isRtsp, cseq)
 
-            request.method == "POST" && path.endsWith("pair-setup") ->
+            method == "POST" && path.contains("pair-setup") ->
                 handlePairSetup(request, output, isRtsp, cseq)
 
-            request.method == "POST" && path.endsWith("pair-verify") ->
+            method == "POST" && path.contains("pair-verify") ->
                 handlePairVerify(request, output, isRtsp, cseq)
 
-            request.method.equals("OPTIONS", true) ->
+            method == "OPTIONS" ->
                 sendOptions(output, isRtsp, cseq)
 
-            request.method.equals("SETUP", true) ||
-                    (request.method == "POST" && path.contains("setup", true)) ->
-                handleSetup(request, output, isRtsp, cseq)
+            method == "SETUP" || (method == "POST" && path.contains("setup") && !path.contains("pair") && !path.contains("fp")) ->
+                handleSetup(request, output, isRtsp, cseq, clientHost)
 
-            request.method.equals("RECORD", true) ->
+            method == "RECORD" ->
                 handleRecord(output, isRtsp, cseq)
 
-            request.method.equals("TEARDOWN", true) ||
-                    (request.method == "POST" && path == "/stop") ->
+            method == "TEARDOWN" || (method == "POST" && path.endsWith("/stop")) ->
                 handleTeardown(output, isRtsp, cseq)
 
-            request.method.equals("GET_PARAMETER", true) ->
+            method == "GET_PARAMETER" ->
+                handleGetParameter(request, output, isRtsp, cseq)
+
+            method == "SET_PARAMETER" ->
+                handleSetParameter(request, output, isRtsp, cseq)
+
+            method == "FLUSH" ->
                 sendOk(output, isRtsp, cseq)
 
-            request.method.equals("SET_PARAMETER", true) ->
+            method == "POST" && path.contains("feedback") ->
                 sendOk(output, isRtsp, cseq)
 
-            request.method.equals("FLUSH", true) ->
-                sendOk(output, isRtsp, cseq)
-
-            request.method == "POST" && path == "/feedback" ->
-                sendOk(output, isRtsp, cseq)
-
-            request.method == "GET" && path == "/stream.xml" ->
+            method == "GET" && path.contains("stream.xml") ->
                 handleStreamXml(output)
 
-            request.method == "POST" && path.startsWith("/stream") ->
+            method == "POST" && path.contains("/stream") ->
                 sendOk(output, isRtsp, cseq)
 
-            request.method == "GET" && path == "/" ->
+            method == "GET" && (path == "/" || path.isEmpty()) ->
                 sendText(output, 200, "OK", "text/plain", "AirPlay Monitor")
 
             else -> {
-                Timber.w("Unhandled ${request.method} $path")
+                Timber.w("Unhandled $method $path — replying 200")
                 sendOk(output, isRtsp, cseq)
             }
         }
     }
 
     private fun sendServerInfo(output: OutputStream, isRtsp: Boolean, cseq: String) {
-        val pkBytes = hexToBytes("b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7")
+        val pkBytes = DeviceIdentity.publicKeyBytes()
+        // Full legacy /info body (RPiPlay-shaped). Missing "displays" causes Mac
+        // screen-mirroring sessions to abort after the first SETUP.
+        val audioFormat = { type: Long ->
+            BinaryPlist.dictOf(
+                "type" to BinaryPlist.Value.Integer(type),
+                "audioInputFormats" to BinaryPlist.Value.Integer(67108860),
+                "audioOutputFormats" to BinaryPlist.Value.Integer(67108860)
+            )
+        }
+        val audioLatency = { type: Long ->
+            BinaryPlist.dictOf(
+                "outputLatencyMicros" to BinaryPlist.Value.Integer(0),
+                "type" to BinaryPlist.Value.Integer(type),
+                "audioType" to BinaryPlist.Value.Str("default"),
+                "inputLatencyMicros" to BinaryPlist.Value.Integer(0)
+            )
+        }
+        val display = BinaryPlist.dictOf(
+            "uuid" to BinaryPlist.Value.Str("e0ff8a27-6738-3d56-8a16-cc53aacee925"),
+            "widthPhysical" to BinaryPlist.Value.Integer(0),
+            "heightPhysical" to BinaryPlist.Value.Integer(0),
+            "width" to BinaryPlist.Value.Integer(1920),
+            "height" to BinaryPlist.Value.Integer(1080),
+            "widthPixels" to BinaryPlist.Value.Integer(1920),
+            "heightPixels" to BinaryPlist.Value.Integer(1080),
+            "rotation" to BinaryPlist.Value.Bool(false),
+            "refreshRate" to BinaryPlist.Value.Real(1.0 / 60.0),
+            "overscanned" to BinaryPlist.Value.Bool(false),
+            "features" to BinaryPlist.Value.Integer(14)
+        )
         val root = BinaryPlist.dictOf(
             "deviceID" to BinaryPlist.Value.Str(deviceId),
-            "features" to BinaryPlist.Value.Integer((FEATURES_HI shl 32) or (FEATURES and 0xFFFFFFFFL)),
-            "statusFlags" to BinaryPlist.Value.Integer(0x44),
+            "features" to BinaryPlist.Value.Integer((0x1EL shl 32) or 0x5A7FFFF7L),
+            "statusFlags" to BinaryPlist.Value.Integer(68),
             "model" to BinaryPlist.Value.Str(MODEL),
             "sourceVersion" to BinaryPlist.Value.Str(SRCVERS),
             "keepAliveLowPower" to BinaryPlist.Value.Bool(true),
@@ -253,15 +298,18 @@ class AirPlayServer(
             "name" to BinaryPlist.Value.Str(deviceName),
             "vv" to BinaryPlist.Value.Integer(2),
             "pk" to BinaryPlist.Value.Data(pkBytes),
-            "pi" to BinaryPlist.Value.Str("2e388006-13ba-4041-9a67-25dd4a43d536"),
-            "macAddress" to BinaryPlist.Value.Str(deviceId)
+            "pi" to BinaryPlist.Value.Str(PI),
+            "macAddress" to BinaryPlist.Value.Str(deviceId),
+            "audioFormats" to BinaryPlist.Value.Arr(listOf(audioFormat(100), audioFormat(101))),
+            "audioLatencies" to BinaryPlist.Value.Arr(listOf(audioLatency(100), audioLatency(101))),
+            "displays" to BinaryPlist.Value.Arr(listOf(display))
         )
         val body = BinaryPlist.write(root)
         sendBytes(
             output, isRtsp, 200, "OK", cseq,
             "application/x-apple-binary-plist", body
         )
-        Timber.i("Sent /info server-info (${body.size} bytes)")
+        Timber.i("Sent /info (${body.size} bytes) with displays")
     }
 
     private fun handleFpSetup(request: Request, output: OutputStream, isRtsp: Boolean, cseq: String) {
@@ -297,7 +345,13 @@ class AirPlayServer(
         }
     }
 
-    private fun handleSetup(request: Request, output: OutputStream, isRtsp: Boolean, cseq: String) {
+    private fun handleSetup(
+        request: Request,
+        output: OutputStream,
+        isRtsp: Boolean,
+        cseq: String,
+        clientHost: java.net.InetAddress?
+    ) {
         val contentType = request.headers["content-type"] ?: ""
         if (!contentType.contains("plist") && request.body.isEmpty()) {
             val session = UUID.randomUUID().toString().take(8)
@@ -327,12 +381,19 @@ class AirPlayServer(
             decryptor.setEcdhSecret(pairing.getEcdhSecret())
         }
 
-        val resMap = LinkedHashMap<String, BinaryPlist.Value>()
-        if (eventPort == 0) {
-            eventPort = findFreePort()
-            timingPort = findFreePort()
+        // First SETUP (session): return eventPort=control port, timingPort=local UDP NTP
+        val clientTimingPort = BinaryPlist.asLong(dict["timingPort"])?.toInt() ?: 0
+        if (clientHost != null && clientTimingPort > 0 && timingPort == 0) {
+            timingPort = timingSync.start(clientHost, clientTimingPort)
+            Timber.i("TimingSync started localPort=$timingPort clientTimingPort=$clientTimingPort")
         }
-        resMap["eventPort"] = BinaryPlist.Value.Integer(eventPort.toLong())
+        if (timingPort == 0) {
+            timingPort = timingSync.getPort().takeIf { it > 0 } ?: findFreePort()
+        }
+
+        val resMap = LinkedHashMap<String, BinaryPlist.Value>()
+        // RPiPlay: eventPort is the main RTSP port, not a separate listener
+        resMap["eventPort"] = BinaryPlist.Value.Integer(DEFAULT_PORT.toLong())
         resMap["timingPort"] = BinaryPlist.Value.Integer(timingPort.toLong())
 
         val streamsNode = dict["streams"]
@@ -347,7 +408,10 @@ class AirPlayServer(
                     110L -> {
                         val streamId = BinaryPlist.asLong(sdict["streamConnectionID"]) ?: 0L
                         decryptor.initForStream(streamId)
-                        val dataPort = mirrorServer?.getPort() ?: mirrorServer?.start() ?: 0
+                        if (mirrorServer?.getPort() == 0) {
+                            mirrorServer?.start()
+                        }
+                        val dataPort = mirrorServer?.getPort() ?: 0
                         Timber.i("Mirror streamConnectionID=$streamId dataPort=$dataPort")
                         resStreams.add(
                             BinaryPlist.dictOf(
@@ -383,6 +447,41 @@ class AirPlayServer(
             output, isRtsp, 200, "OK", cseq,
             "application/x-apple-binary-plist", body
         )
+        Timber.i(
+            "SETUP response eventPort=$DEFAULT_PORT timingPort=$timingPort " +
+                "hasStreams=${streamsNode != null} body=${body.size}"
+        )
+    }
+
+    private fun handleGetParameter(
+        request: Request,
+        output: OutputStream,
+        isRtsp: Boolean,
+        cseq: String
+    ) {
+        val bodyText = request.body.toString(StandardCharsets.UTF_8)
+        Timber.i("GET_PARAMETER body='$bodyText'")
+        // RPiPlay: volume query must return a value or the client aborts
+        val responseBody = when {
+            bodyText.contains("volume") -> "volume: 0.0\r\n"
+            else -> "volume: 0.0\r\n"
+        }
+        sendBytes(
+            output, isRtsp, 200, "OK", cseq,
+            "text/parameters",
+            responseBody.toByteArray(StandardCharsets.US_ASCII)
+        )
+    }
+
+    private fun handleSetParameter(
+        request: Request,
+        output: OutputStream,
+        isRtsp: Boolean,
+        cseq: String
+    ) {
+        val ct = request.headers["content-type"] ?: ""
+        Timber.i("SET_PARAMETER ct=$ct body=${request.body.size}")
+        sendOk(output, isRtsp, cseq)
     }
 
     private fun handleRecord(output: OutputStream, isRtsp: Boolean, cseq: String) {
@@ -447,17 +546,19 @@ class AirPlayServer(
         contentType: String?,
         body: ByteArray
     ) {
+        // Prefer RTSP framing — Apple AirPlay control uses RTSP/1.0 even for POST pair-*
         val proto = if (isRtsp) "RTSP/1.0" else "HTTP/1.1"
         val sb = StringBuilder()
         sb.append("$proto $code $status\r\n")
         sb.append("Server: $SERVER_NAME\r\n")
-        if (isRtsp || cseq != "0") sb.append("CSeq: $cseq\r\n")
+        sb.append("CSeq: $cseq\r\n")
         if (contentType != null) sb.append("Content-Type: $contentType\r\n")
         sb.append("Content-Length: ${body.size}\r\n")
         sb.append("\r\n")
         output.write(sb.toString().toByteArray(StandardCharsets.US_ASCII))
         if (body.isNotEmpty()) output.write(body)
         output.flush()
+        Timber.d("→ $proto $code ($contentType) ${body.size} bytes cseq=$cseq")
     }
 
     private fun sendWithExtraHeaders(

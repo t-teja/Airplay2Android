@@ -16,29 +16,26 @@ import com.airplaymonitor.app.protocol.AirPlayServer
 import com.airplaymonitor.app.ui.DisplayActivity
 import com.airplaymonitor.app.ui.MainActivity
 import com.airplaymonitor.app.video.VideoFrameBus
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 import timber.log.Timber
 
 class AirPlayReceiverService : Service() {
 
     private var airPlayServer: AirPlayServer? = null
-    private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
+    private var advertiser: AirPlayAdvertiser? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var isConnected = false
     private var isStreaming = false
-
     companion object {
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "airplay_service_channel"
+
         const val ACTION_STATUS = "com.airplaymonitor.app.STATUS"
         const val EXTRA_RUNNING = "running"
         const val EXTRA_CONNECTED = "connected"
         const val EXTRA_STREAMING = "streaming"
         const val EXTRA_MESSAGE = "message"
+        const val EXTRA_IP = "ip"
+        const val EXTRA_DISCOVERY = "discovery"
     }
 
     override fun onCreate() {
@@ -62,15 +59,15 @@ class AirPlayReceiverService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        Thread {
+        Thread({
             try {
                 startAirPlay()
             } catch (e: Exception) {
                 Timber.e(e, "Failed to start AirPlay")
-                updateNotification("Failed to start: ${e.message}")
-                broadcastStatus("Error: ${e.message}")
+                updateNotification("Failed: ${e.message}")
+                broadcastStatus("Error: ${e.message}", discovery = e.message ?: "error")
             }
-        }.start()
+        }, "AirPlayStart").start()
 
         return START_STICKY
     }
@@ -78,52 +75,77 @@ class AirPlayReceiverService : Service() {
     private fun startAirPlay() {
         if (airPlayServer?.isRunning() == true) {
             Timber.w("AirPlay already running")
+            publishReadyStatus()
             return
         }
 
+        com.airplaymonitor.app.protocol.DeviceIdentity.init(this)
+
         airPlayServer = AirPlayServer(
             port = AirPlayServer.DEFAULT_PORT,
-            deviceName = "AirPlay Monitor"
+            deviceName = AirPlayAdvertiser.SERVICE_NAME
         ).apply {
             setConnectionCallback { connected ->
                 isConnected = connected
                 val msg = if (connected) "Mac connected" else "Waiting for Mac…"
                 updateNotification(msg)
-                broadcastStatus(msg)
-                Timber.i(msg)
+                publishReadyStatus(msg)
             }
             setStreamingStartedCallback {
                 isStreaming = true
-                updateNotification("Receiving screen — open display")
-                broadcastStatus("Streaming")
-                val displayIntent = Intent(this@AirPlayReceiverService, DisplayActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                startActivity(displayIntent)
+                updateNotification("Receiving screen")
+                publishReadyStatus("Streaming from Mac")
+                startActivity(
+                    Intent(this@AirPlayReceiverService, DisplayActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                )
             }
             start()
         }
+        Timber.i("AirPlay server listening on ${AirPlayServer.DEFAULT_PORT}")
 
-        startService(Intent(this, NetworkDiscoveryService::class.java))
+        // Advertise from this foreground service (not a separate background service)
+        advertiser = AirPlayAdvertiser(this)
+        val ok = advertiser?.start() == true
+        if (!ok) {
+            updateNotification("Server up, but discovery failed")
+            broadcastStatus(
+                "Server running, discovery failed — check Wi‑Fi",
+                discovery = advertiser?.lastStatus ?: "failed",
+                ip = advertiser?.localIp
+            )
+        } else {
+            updateNotification("Discoverable as ${AirPlayAdvertiser.SERVICE_NAME}")
+            publishReadyStatus("Discoverable as ${AirPlayAdvertiser.SERVICE_NAME}")
+            // Do NOT periodically stop/restart JmDNS — it blocks the main thread
+            // for seconds and drops in-flight AirPlay TCP sessions.
+        }
+    }
 
-        updateNotification("Discoverable as “AirPlay Monitor” on port 7000")
-        broadcastStatus("Running — select AirPlay Monitor on your Mac")
-        Timber.i("AirPlay stack started")
+    private fun publishReadyStatus(message: String? = null) {
+        val discovery = advertiser?.lastStatus ?: "n/a"
+        val ip = advertiser?.localIp
+        val msg = message
+            ?: if (isConnected) "Mac connected"
+            else "Waiting for Mac — look for “${AirPlayAdvertiser.SERVICE_NAME}”"
+        broadcastStatus(msg, discovery = discovery, ip = ip)
     }
 
     override fun onDestroy() {
         super.onDestroy()
         Timber.i("AirPlayReceiverService onDestroy")
         try {
+            advertiser?.stop()
+            advertiser = null
             airPlayServer?.stop()
             airPlayServer = null
-            stopService(Intent(this, NetworkDiscoveryService::class.java))
             VideoFrameBus.stop()
         } catch (e: Exception) {
             Timber.e(e, "Cleanup error")
         }
         releaseWakeLock()
-        broadcastStatus("Stopped", running = false)
+        broadcastStatus("Stopped", running = false, discovery = "stopped")
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -160,17 +182,24 @@ class AirPlayReceiverService : Service() {
     }
 
     private fun updateNotification(text: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIFICATION_ID, createNotification(text))
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, createNotification(text))
     }
 
-    private fun broadcastStatus(message: String, running: Boolean = true) {
+    private fun broadcastStatus(
+        message: String,
+        running: Boolean = true,
+        discovery: String = advertiser?.lastStatus ?: "",
+        ip: String? = advertiser?.localIp
+    ) {
         sendBroadcast(Intent(ACTION_STATUS).apply {
             setPackage(packageName)
             putExtra(EXTRA_RUNNING, running)
             putExtra(EXTRA_CONNECTED, isConnected)
             putExtra(EXTRA_STREAMING, isStreaming)
             putExtra(EXTRA_MESSAGE, message)
+            putExtra(EXTRA_DISCOVERY, discovery)
+            putExtra(EXTRA_IP, ip)
         })
     }
 

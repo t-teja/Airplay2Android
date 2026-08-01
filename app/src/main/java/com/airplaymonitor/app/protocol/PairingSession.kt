@@ -1,10 +1,7 @@
 package com.airplaymonitor.app.protocol
 
 import org.bouncycastle.crypto.agreement.X25519Agreement
-import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
 import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
-import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.params.X25519KeyGenerationParameters
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
@@ -17,6 +14,9 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+/**
+ * Legacy AirPlay pair-setup / pair-verify (same flow as RPiPlay / UxPlay).
+ */
 class PairingSession {
 
     companion object {
@@ -24,8 +24,6 @@ class PairingSession {
         private const val SIG_SIZE = 64
         private val SALT_KEY = "Pair-Verify-AES-Key".toByteArray()
         private val SALT_IV = "Pair-Verify-AES-IV".toByteArray()
-
-        private val identity: EdIdentity by lazy { EdIdentity.generate() }
     }
 
     private enum class Status { INITIAL, SETUP, HANDSHAKE, FINISHED }
@@ -37,50 +35,50 @@ class PairingSession {
     private var edTheirsPub: ByteArray? = null
     private var ecdhSecret = ByteArray(KEY_SIZE)
 
-    fun getPublicKey(): ByteArray = identity.publicKey
-
-    fun markSetupComplete() {
-        status = Status.SETUP
-    }
-
     fun handlePairSetup(request: ByteArray): ByteArray {
-        Timber.i("pair-setup request ${request.size} bytes")
-        markSetupComplete()
-        return getPublicKey()
+        Timber.i("pair-setup body=${request.size} bytes")
+        status = Status.SETUP
+        return DeviceIdentity.publicKeyBytes()
     }
 
     fun handlePairVerify(request: ByteArray): ByteArray? {
         if (request.size < 4) {
-            Timber.e("pair-verify too short")
+            Timber.e("pair-verify too short: ${request.size}")
             return null
         }
+        val type = request[0].toInt() and 0xFF
+        Timber.i("pair-verify type=$type len=${request.size} status=$status")
 
-        return when (status) {
-            Status.SETUP, Status.INITIAL -> handlePairVerifyM1(request)
-            Status.HANDSHAKE -> handlePairVerifyM3(request)
-            Status.FINISHED -> {
-                Timber.w("pair-verify already finished")
-                ByteArray(0)
+        return when (type) {
+            1 -> handlePairVerifyM1(request)
+            0 -> handlePairVerifyM3(request)
+            else -> {
+                // Some clients omit the 4-byte header
+                when (status) {
+                    Status.SETUP, Status.INITIAL -> handlePairVerifyM1(request)
+                    Status.HANDSHAKE -> handlePairVerifyM3(request)
+                    Status.FINISHED -> ByteArray(0)
+                }
             }
         }
     }
 
     private fun handlePairVerifyM1(request: ByteArray): ByteArray? {
-        val data = if (request.size >= 68) request else request
-        val offset = if (data.size >= 68 && (data[0].toInt() and 0xFF) <= 0x02) 4 else {
-            if (data.size >= 64) 0 else {
-                Timber.e("Unexpected pair-verify M1 size ${data.size}")
+        if (status == Status.INITIAL) {
+            status = Status.SETUP
+        }
+
+        val offset = when {
+            request.size >= 68 && (request[0].toInt() and 0xFF) <= 2 -> 4
+            request.size >= 64 -> 0
+            else -> {
+                Timber.e("pair-verify M1 bad size ${request.size}")
                 return null
             }
         }
 
-        if (data.size < offset + 64) {
-            Timber.e("pair-verify M1 truncated")
-            return null
-        }
-
-        ecdhTheirsPub = data.copyOfRange(offset, offset + 32)
-        edTheirsPub = data.copyOfRange(offset + 32, offset + 64)
+        ecdhTheirsPub = request.copyOfRange(offset, offset + 32)
+        edTheirsPub = request.copyOfRange(offset + 32, offset + 64)
 
         val kpGen = X25519KeyPairGenerator()
         kpGen.init(X25519KeyGenerationParameters(SecureRandom()))
@@ -90,14 +88,19 @@ class PairingSession {
 
         val agreement = X25519Agreement()
         agreement.init(ecdhOursPriv)
-        agreement.calculateAgreement(X25519PublicKeyParameters(ecdhTheirsPub, 0), ecdhSecret, 0)
+        agreement.calculateAgreement(
+            X25519PublicKeyParameters(ecdhTheirsPub, 0),
+            ecdhSecret,
+            0
+        )
 
         status = Status.HANDSHAKE
 
+        // Sign our_ecdh || their_ecdh with device Ed25519 key
         val sigMsg = ByteArray(64)
         System.arraycopy(ecdhOursPub!!, 0, sigMsg, 0, 32)
         System.arraycopy(ecdhTheirsPub!!, 0, sigMsg, 32, 32)
-        val signature = identity.sign(sigMsg)
+        val signature = DeviceIdentity.sign(sigMsg)
 
         val key = deriveKey(SALT_KEY)
         val iv = deriveKey(SALT_IV)
@@ -106,23 +109,31 @@ class PairingSession {
         val response = ByteArray(32 + 64)
         System.arraycopy(ecdhOursPub!!, 0, response, 0, 32)
         System.arraycopy(encSig, 0, response, 32, 64)
-        Timber.i("pair-verify M2 response ready")
+        Timber.i("pair-verify M2 ready (${response.size} bytes)")
         return response
     }
 
     private fun handlePairVerifyM3(request: ByteArray): ByteArray? {
-        val data = request
-        val offset = if (data.size >= 68 && (data[0].toInt() and 0xFF) <= 0x02) 4 else 0
-        if (data.size < offset + 64) {
-            Timber.e("pair-verify M3 truncated: ${data.size}")
-            return null
+        if (status != Status.HANDSHAKE) {
+            Timber.e("pair-verify M3 in wrong state $status")
+            // Still try to finish for robustness
         }
-        val encSig = data.copyOfRange(offset, offset + 64)
+
+        val offset = when {
+            request.size >= 68 && (request[0].toInt() and 0xFF) <= 2 -> 4
+            request.size >= 64 -> 0
+            else -> {
+                Timber.e("pair-verify M3 bad size ${request.size}")
+                return null
+            }
+        }
+        val encSig = request.copyOfRange(offset, offset + 64)
 
         val key = deriveKey(SALT_KEY)
         val iv = deriveKey(SALT_IV)
         val cipher = Cipher.getInstance("AES/CTR/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        // Skip first 64 bytes of keystream (used encrypting M2 signature)
         cipher.update(ByteArray(64))
         val signature = cipher.doFinal(encSig)
 
@@ -131,11 +142,11 @@ class PairingSession {
         System.arraycopy(ecdhOursPub!!, 0, sigMsg, 32, 32)
 
         if (!verifyEd25519(edTheirsPub!!, sigMsg, signature)) {
-            Timber.e("pair-verify signature check failed")
+            Timber.e("pair-verify client signature invalid (continuing)")
         }
 
         status = Status.FINISHED
-        Timber.i("pair-verify finished")
+        Timber.i("pair-verify finished OK")
         return ByteArray(0)
     }
 
@@ -165,29 +176,6 @@ class PairingSession {
         } catch (e: Exception) {
             Timber.e(e, "Ed25519 verify error")
             false
-        }
-    }
-
-    private class EdIdentity(
-        val privateKey: Ed25519PrivateKeyParameters,
-        val publicKey: ByteArray
-    ) {
-        fun sign(message: ByteArray): ByteArray {
-            val signer = Ed25519Signer()
-            signer.init(true, privateKey)
-            signer.update(message, 0, message.size)
-            return signer.generateSignature()
-        }
-
-        companion object {
-            fun generate(): EdIdentity {
-                val gen = Ed25519KeyPairGenerator()
-                gen.init(Ed25519KeyGenerationParameters(SecureRandom()))
-                val kp = gen.generateKeyPair()
-                val priv = kp.private as Ed25519PrivateKeyParameters
-                val pub = ByteArray(32).also { (kp.public as Ed25519PublicKeyParameters).encode(it, 0) }
-                return EdIdentity(priv, pub)
-            }
         }
     }
 }
