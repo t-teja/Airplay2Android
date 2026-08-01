@@ -1,11 +1,9 @@
 package com.airplaymonitor.app.service
 
 import android.content.Context
-import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
-import android.os.Build
 import timber.log.Timber
+import com.airplaymonitor.app.protocol.DeviceIdentity
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -15,8 +13,8 @@ import javax.jmdns.JmDNS
 import javax.jmdns.ServiceInfo
 
 /**
- * Advertises this device as an AirPlay / RAOP receiver via JmDNS and Android NSD.
- * Must run while a multicast lock is held (typically from a foreground service).
+ * Advertises this device as a legacy AirPlay / RAOP receiver (UxPlay-compatible TXT).
+ * Full AirPlay 2 TXT would make modern macOS use an encrypted protocol we do not implement.
  */
 class AirPlayAdvertiser(private val context: Context) {
 
@@ -26,18 +24,14 @@ class AirPlayAdvertiser(private val context: Context) {
 
         private const val AIRPLAY_TYPE_JMDNS = "_airplay._tcp.local."
         private const val RAOP_TYPE_JMDNS = "_raop._tcp.local."
-        private const val AIRPLAY_TYPE_NSD = "_airplay._tcp"
-        private const val RAOP_TYPE_NSD = "_raop._tcp"
 
         private const val DEVICE_ID = "2D:16:1B:AF:6F:02"
         private const val DEVICE_ID_PLAIN = "2D161BAF6F02"
-        private const val PK = "b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7"
         private const val PI = "2e388006-13ba-4041-9a67-25dd4a43d536"
-        // Dual-word features (low,high) like modern receivers — improves Control Center listing
-        private const val FEATURES = "0x5A7FFFF7,0x1E"
-        private const val FEATURES_LOW = "0x5A7FFFF7"
-        private const val SRCVERS = "366.0"
-        private const val MODEL = "AppleTV5,3"
+        // Legacy feature bits used by UxPlay/RPiPlay (mirror + audio, not full AP2)
+        private const val FEATURES = "0x5A7FFEE6"
+        private const val SRCVERS = "220.68"
+        private const val MODEL = "AppleTV3,2"
         private const val FLAGS = "0x4"
     }
 
@@ -45,9 +39,6 @@ class AirPlayAdvertiser(private val context: Context) {
     private var airplayInfo: ServiceInfo? = null
     private var raopInfo: ServiceInfo? = null
     private var multicastLock: WifiManager.MulticastLock? = null
-    private var nsdManager: NsdManager? = null
-    private var nsdListener: NsdManager.RegistrationListener? = null
-    private var nsdRaopListener: NsdManager.RegistrationListener? = null
     private val running = AtomicBoolean(false)
 
     @Volatile
@@ -77,7 +68,6 @@ class AirPlayAdvertiser(private val context: Context) {
             Timber.i("Advertising AirPlay on ${address.hostAddress}:$PORT")
 
             startJmDNS(address)
-            startNsd()
 
             lastStatus = "Advertised as “$SERVICE_NAME” at ${address.hostAddress}:$PORT"
             Timber.i(lastStatus)
@@ -109,37 +99,25 @@ class AirPlayAdvertiser(private val context: Context) {
         jmdns = null
         airplayInfo = null
         raopInfo = null
-
-        try {
-            nsdListener?.let { nsdManager?.unregisterService(it) }
-            nsdRaopListener?.let { nsdManager?.unregisterService(it) }
-        } catch (e: Exception) {
-            Timber.w(e, "NSD unregister error")
-        }
-        nsdListener = null
-        nsdRaopListener = null
-        nsdManager = null
-
         releaseMulticastLock()
     }
 
     private fun startJmDNS(address: InetAddress) {
+        DeviceIdentity.init(context)
+        val pk = DeviceIdentity.publicKeyHex()
         jmdns = JmDNS.create(address, "AirPlayMonitor")
 
+        // TXT aligned with UxPlay legacy mirror receiver (not full AirPlay 2)
         val airplayTxt = mapOf(
             "deviceid" to DEVICE_ID,
             "features" to FEATURES,
             "flags" to FLAGS,
             "model" to MODEL,
-            "pk" to PK,
+            "pk" to pk,
             "pi" to PI,
             "srcvers" to SRCVERS,
             "vv" to "2",
-            "pw" to "false",
-            "protovers" to "1.1",
-            "acl" to "0",
-            "gcgl" to "1",
-            "gid" to PI
+            "pw" to "false"
         )
         airplayInfo = ServiceInfo.create(
             AIRPLAY_TYPE_JMDNS,
@@ -150,7 +128,7 @@ class AirPlayAdvertiser(private val context: Context) {
             airplayTxt
         )
         jmdns?.registerService(airplayInfo)
-        Timber.i("JmDNS registered $AIRPLAY_TYPE_JMDNS $SERVICE_NAME")
+        Timber.i("JmDNS registered $AIRPLAY_TYPE_JMDNS $SERVICE_NAME pk=${pk.take(16)}…")
 
         val raopTxt = mapOf(
             "txtvers" to "1",
@@ -168,8 +146,8 @@ class AirPlayAdvertiser(private val context: Context) {
             "vs" to SRCVERS,
             "am" to MODEL,
             "sf" to FLAGS,
-            "ft" to FEATURES_LOW,
-            "pk" to PK,
+            "ft" to FEATURES,
+            "pk" to pk,
             "vv" to "2"
         )
         val raopName = "$DEVICE_ID_PLAIN@$SERVICE_NAME"
@@ -183,19 +161,6 @@ class AirPlayAdvertiser(private val context: Context) {
         )
         jmdns?.registerService(raopInfo)
         Timber.i("JmDNS registered $RAOP_TYPE_JMDNS $raopName")
-    }
-
-    private fun startNsd() {
-        // Prefer JmDNS for Apple clients. NSD is a secondary path and uses a
-        // different hostname which creates duplicate "AirPlay Monitor (2)" entries.
-        // Keep NSD off by default to avoid confusing the Mac picker.
-        Timber.d("NSD secondary advertising disabled (JmDNS only)")
-    }
-
-    private fun NsdServiceInfo.setTxt(key: String, value: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            setAttribute(key, value)
-        }
     }
 
     private fun acquireMulticastLock() {

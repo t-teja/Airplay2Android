@@ -85,6 +85,8 @@ class AirPlayReceiverService : Service() {
             return
         }
 
+        com.airplaymonitor.app.protocol.DeviceIdentity.init(this)
+
         airPlayServer = AirPlayServer(
             port = AirPlayServer.DEFAULT_PORT,
             deviceName = AirPlayAdvertiser.SERVICE_NAME
