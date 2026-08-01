@@ -6,19 +6,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import com.airplaymonitor.app.databinding.ActivityMainBinding
+import com.airplaymonitor.app.service.AirPlayAdvertiser
 import com.airplaymonitor.app.service.AirPlayReceiverService
-import com.airplaymonitor.app.service.NetworkDiscoveryService
 import com.airplaymonitor.app.viewmodel.MainViewModel
 import timber.log.Timber
 
@@ -31,9 +29,10 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         if (results.values.all { it }) {
-            maybeStartService()
+            startAirPlayService()
         } else {
-            Toast.makeText(this, "Permissions needed for AirPlay discovery", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Notifications permission helps keep the receiver alive", Toast.LENGTH_LONG).show()
+            startAirPlayService()
         }
     }
 
@@ -42,19 +41,11 @@ class MainActivity : AppCompatActivity() {
             if (intent?.action != AirPlayReceiverService.ACTION_STATUS) return
             val running = intent.getBooleanExtra(AirPlayReceiverService.EXTRA_RUNNING, false)
             val message = intent.getStringExtra(AirPlayReceiverService.EXTRA_MESSAGE) ?: ""
+            val discovery = intent.getStringExtra(AirPlayReceiverService.EXTRA_DISCOVERY) ?: ""
+            val ip = intent.getStringExtra(AirPlayReceiverService.EXTRA_IP)
+                ?: getDeviceIpAddress()
             viewModel.setServiceRunning(running)
-            val ip = getDeviceIpAddress()
-            viewModel.updateConnectionInfo(
-                buildString {
-                    appendLine(message)
-                    appendLine("Device IP: $ip")
-                    appendLine("AirPlay port: 7000")
-                    appendLine()
-                    appendLine("On your Mac: Control Center → Screen Mirroring")
-                    appendLine("→ select “AirPlay Monitor”")
-                    appendLine("Choose Mirror or Use As Separate Display")
-                }
-            )
+            viewModel.updateConnectionInfo(formatStatus(message, ip, discovery, running))
         }
     }
 
@@ -75,6 +66,7 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(statusReceiver, filter, RECEIVER_NOT_EXPORTED)
         } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(statusReceiver, filter)
         }
     }
@@ -127,26 +119,8 @@ class MainActivity : AppCompatActivity() {
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
         } else {
-            maybeStartService()
+            startAirPlayService()
         }
-
-        if (!Settings.canDrawOverlays(this)) {
-            try {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                )
-            } catch (e: Exception) {
-                Timber.w(e, "Overlay permission request failed")
-            }
-        }
-    }
-
-    private fun maybeStartService() {
-        viewModel.initializeServices(this)
-        startAirPlayService()
     }
 
     private fun startAirPlayService() {
@@ -155,15 +129,45 @@ class MainActivity : AppCompatActivity() {
         viewModel.setServiceRunning(true)
         val ip = getDeviceIpAddress()
         viewModel.updateConnectionInfo(
-            "Starting…\nDevice IP: $ip\nAirPlay port: 7000\nWaiting for Mac…"
+            formatStatus(
+                message = "Starting server + mDNS…",
+                ip = ip,
+                discovery = "pending",
+                running = true
+            )
         )
+        Timber.i("Requested AirPlayReceiverService start, local IP=$ip")
     }
 
     private fun stopAirPlayService() {
         stopService(Intent(this, AirPlayReceiverService::class.java))
-        stopService(Intent(this, NetworkDiscoveryService::class.java))
         viewModel.setServiceRunning(false)
         viewModel.updateConnectionInfo("AirPlay service stopped")
+    }
+
+    private fun formatStatus(
+        message: String,
+        ip: String,
+        discovery: String,
+        running: Boolean
+    ): String = buildString {
+        appendLine(message)
+        appendLine()
+        appendLine("Device IP: $ip")
+        appendLine("AirPlay port: ${AirPlayAdvertiser.PORT}")
+        appendLine("Name: ${AirPlayAdvertiser.SERVICE_NAME}")
+        if (discovery.isNotBlank()) {
+            appendLine("Discovery: $discovery")
+        }
+        appendLine()
+        if (running) {
+            appendLine("On your Mac (same Wi‑Fi):")
+            appendLine("Control Center → Screen Mirroring")
+            appendLine("→ “${AirPlayAdvertiser.SERVICE_NAME}”")
+            appendLine()
+            appendLine("If missing: disable VPN, avoid guest Wi‑Fi,")
+            appendLine("and ensure AP/client isolation is off.")
+        }
     }
 
     private fun getDeviceIpAddress(): String {
